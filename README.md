@@ -27,6 +27,7 @@
 ## Features
 
 - **Up to 4 players** in one world: a host and up to three guests.
+- **Send items** — open the inventory and click **Item senden**, choose a stack and recipient, then drag the quantity slider. Both players confirm the gift.
 - **Co-op chat (T)** — type in the Forager console and press Enter to send to your group. Slash commands stay local. Install the chat companion below on every PC.
 - **Trade phone (F3)** — select a partner and offer a backpack stack in the overworld. Both players review and confirm the exchange. [Controls and trade tests](docs/coop/TRADE.md)
 - **Steam invites** — the host presses **F2** in the world and invites friends; no IP addresses or VPN needed.

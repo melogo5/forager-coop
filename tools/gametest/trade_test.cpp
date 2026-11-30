@@ -1,4 +1,5 @@
-// Standalone C++17 regression test. Link with native/src/trade_store.cpp and files.cpp.
+// Standalone C++17 regression test. Link with native/src/trade_store.cpp and
+// files.cpp.
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -21,8 +22,9 @@ Bytes Read(const fs::path& path) {
     return Bytes(std::istreambuf_iterator<char>(in), {});
 }
 void Journal() {
-    auto dir = fs::temp_directory_path() /
-               ("forager-trade-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto dir =
+        fs::temp_directory_path() /
+        ("forager-trade-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     assert(fs::create_directory(dir));
     auto guests = dir / "coop_guests";
     auto target = guests / "alex.cin";
@@ -53,7 +55,30 @@ void Journal() {
     fs::remove_all(dir);
 }
 
+void Gifts() {
+    Stack wood{0, 5, 10};
+    wood.extraCount = 1;
+    wood.extra[0] = 42;
+    BagLayout sender{2, 4, 1, {wood}};
+    Offer gift{wood, 4};
+    auto send = Plan(sender, gift, {});
+    assert(send.valid && send.write[0].count == 6 && send.write[0].SameAttributes(wood));
+    auto receive = Plan(BagLayout{0, 4, -1, {}}, {}, gift);
+    assert(receive.valid && receive.length == 1 && receive.write[0].count == 4);
+    assert(receive.write[0].SameAttributes(wood));
+    gift.amount = 10;
+    send = Plan(sender, gift, {});
+    assert(send.valid && send.clear == 0 && send.write.empty());
+    send = Plan(BagLayout{1, 4, -1, {wood}}, gift, {});
+    assert(send.valid && send.erase == 0 && send.length == 0);
+    assert(!Plan(BagLayout{1, 1, -1, {{0, 8, 3}}}, {}, gift).valid);
+    gift.stack.count = 9;
+    gift.amount = 4;
+    assert(!Plan(sender, gift, {}).valid);
+    assert(!Plan(sender, {}, {}).valid);
+}
 void Inventory() {
+    Gifts();
     for (int count = 1; count <= 5; ++count)
         for (int amount = 1; amount <= count; ++amount)
             for (int receive = 1; receive <= 5; ++receive)
@@ -72,8 +97,8 @@ void Inventory() {
                             bag.capacity = bag.length + int(spare);
                             Offer give{rows[0], amount}, take{{0, 7, receive}, receive};
                             const auto plan = Plan(bag, give, take);
-                            const bool possible =
-                                (amount == count && !existing) || (amount < count && existing) || hole || spare;
+                            const bool possible = (amount == count && !existing) ||
+                                                  (amount < count && existing) || hole || spare;
                             assert(plan.write.empty() != possible);
                             if (!possible) continue;
                             for (Stack change : plan.write) {
@@ -84,7 +109,8 @@ void Inventory() {
                             }
                             if (plan.clear >= 0) rows.at(plan.clear) = {-1, -1, 0};
                             if (plan.erase >= 0) rows.erase(rows.begin() + plan.erase);
-                            assert(static_cast<int>(rows.size()) == plan.length && plan.length <= bag.capacity);
+                            assert(static_cast<int>(rows.size()) == plan.length &&
+                                   plan.length <= bag.capacity);
                             std::map<int, int> totals;
                             for (Stack s : rows) totals[s.item] += s.count;
                             assert(totals[5] == count - amount && totals[7] == receive + (existing ? 3 : 0));

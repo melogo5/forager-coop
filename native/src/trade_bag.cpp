@@ -113,7 +113,7 @@ bool MakeInventory(yyc::CInstance* p, int id, yyc::RValue& original, const Offer
     const auto shape = Shape(p, original);
     const auto bag = Inspect(p, id, original, shape);
     const auto changes = Plan(bag, give, receive);
-    if (changes.write.empty()) return false;
+    if (!changes.valid) return false;
     // Keep preallocated but locked slots byte-for-byte, outside the selectable range.
     const int physicalLength = shape.count - bag.length + changes.length;
     if (!NewArray(p, shape.matrix ? 0 : physicalLength, after)) return false;
@@ -238,7 +238,7 @@ bool CanExchange(yyc::CInstance* p, const Offer& give, const Offer& receive) {
     yyc::GetVar(id, kInventory, &before);
     auto plan = Plan(Inspect(p, id, before, Shape(p, before)), give, receive);
     yyc::Free(&before);
-    return !plan.write.empty();
+    return plan.valid;
 }
 void CaptureProjection(yyc::CInstance* p, Bytes* image) { *image = StageSave(p); }
 bool CaptureSafely(yyc::CInstance* p, Bytes* image) {

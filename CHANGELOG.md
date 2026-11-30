@@ -6,6 +6,12 @@ GitHub release, and the same text goes into the Steam Workshop changenote (see `
 Write it for players: what they can do now and what works that did not, not which commits or PRs did it.
 One line per change; group related fixes into one line.
 
+## 0.1.10
+
+- Open the inventory and use Item senden to choose a backpack stack and a player. Both players confirm the gift without a counter-offer.
+- Drag the quantity slider to send part of a stack, or leave it at the maximum for the whole stack.
+- Update the host and all guests to this DLL (protocol 26).
+
 ## 0.1.9
 
 - The host and guests now see their own outgoing co-op messages with their player name in the T console.

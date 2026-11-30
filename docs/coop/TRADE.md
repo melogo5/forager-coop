@@ -2,7 +2,11 @@
 
 ## Im Spiel
 
-Host und Gäste brauchen denselben Build (Protokoll 25). In der gemeinsamen Oberwelt öffnet F3 das Handy. Mit den Pfeiltasten hoch/runter wird die Zeile gewählt, mit links/rechts der Partner, der Rucksackstapel oder die Menge. Die linke und rechte Hälfte einer Zeile funktionieren als Maustastenflächen. Enter oder der Aktionsknopf sendet das Angebot. Die Auswahl startet beim ganzen Stapel. Die rechte Mengentaste wechselt von dort auf ein Stück.
+Im geöffneten Inventar erscheint unten rechts **Item senden**. Der Button öffnet die Stapel- und Empfängerauswahl. Der Mengenregler lässt sich mit gedrückter linker Maustaste ziehen, die Pfeiltasten erlauben einzelne Schritte. Die Menge startet beim ganzen Stapel. **Senden** erstellt eine Geschenk-Anfrage. Der Empfänger öffnet sie mit F3 oder dem Inventarbutton. Beide bestätigen die angezeigte Übergabe. Der Empfänger benötigt Platz für die ausgewählte Menge.
+
+Bei einem vollständig abgegebenen Stapel muss die Mod ein Leerfach kopieren oder den Rucksack sicher verkürzen können. Unklare Inventarformate führen zur Meldung **Bestand / Platz pruefen**.
+
+Host und Gäste brauchen denselben Build (Protokoll 26). In der gemeinsamen Oberwelt öffnet F3 das Handy. Mit den Pfeiltasten hoch/runter wird die Zeile gewählt, mit links/rechts der Partner, der Rucksackstapel oder die Menge. Die linke und rechte Hälfte einer Zeile funktionieren als Maustastenflächen. Enter oder der Aktionsknopf sendet das Angebot. Die Auswahl startet beim ganzen Stapel. Die rechte Mengentaste wechselt von dort auf ein Stück.
 
 Der Empfänger erhält einen Hinweis, öffnet F3 und bietet seinen Stapel an. Beide sehen ihren eigenen Stapel und den Gegenwert vor der Bestätigung. Fachnummern beginnen bei eins, die Itemnummer ist die interne Spiel-ID. F3, Escape und das Kreuz brechen einen offenen Handel ab. Nach beiden Bestätigungen entscheidet der Host. Während dieser kurzen Entscheidung kann die Darstellung anhalten.
 
