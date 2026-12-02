@@ -337,7 +337,9 @@ bool IsWater(yyc::CInstance* self, double x, double y) {
 
 bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
     constexpr double kGrid = 16;  // rmGame's tile grid (kMapStep in this file)
-    constexpr int kMaxRing = 8;   // up to 128 px away: still the same island in practice
+    // Up to 256 px away (16 rings): a Void start can be in the sea a whole shoreline deep, and the next blocks are
+    // as good a spawn as the nearest one. Beyond that there is nothing to stand on but solid ground to break.
+    constexpr int kMaxRing = 16;
     const auto free = [self](double px, double py) {
         if (IsWater(self, px, py)) return false;
         yyc::RValue values[2] = {yyc::Real(px), yyc::Real(py)};
@@ -369,8 +371,8 @@ bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
     }
     *x = originalX;
     *y = originalY;
-    Log("land: no free cell near the spawn (%.0f, %.0f) - staying there (the ground can be broken)", originalX,
-        originalY);
+    Log("land: no free cell within %d px of the spawn (%.0f, %.0f) - staying there (the ground can be broken)",
+        kMaxRing * static_cast<int>(kGrid), originalX, originalY);
     return false;
 }
 
