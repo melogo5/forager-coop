@@ -7,9 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string>
 
 #include "MinHook.h"
 #include "dungeons.h"
+#include "gui.h"
 #include "land.h"
 #include "log.h"
 #include "mutant.h"
@@ -37,6 +39,9 @@ constexpr int kSlotGameModifier = 0x528, kSlotKillVoidPortals = 0x5E6;  // globa
 // VoidControl's. `init` is true until the level is generated: its Step_1 generates while it is (waiting for the
 // zone's load first, a step or more), its Step_0 does nothing meanwhile.
 constexpr int kSlotInit = 0x596, kSlotLevelIsComplete = 0x604, kSlotTimerCurrent = 0x888, kSlotPortalPosition = 0x707;
+// GML's letter keys are the characters' upper-case ASCII codes (keyboard_check_pressed(ord("Y"))); windows.h
+// has no VK_Y/VK_N.
+constexpr int kKeyJoin = 'Y', kKeyStay = 'N';
 constexpr unsigned kStateEverySteps = 30;
 constexpr unsigned kJoinAskEverySteps = 300;  // a guest that is not in the Void asks again this often
 constexpr double kLeaderboardDepth = -10000;
@@ -67,6 +72,8 @@ int g_inVoidLoad = 0;             // inside VoidLoad (its ZoneGoTo(1) is not a w
 bool g_going = false;             // guest: a move the host ordered (let through the hooks)
 bool g_leaderboardUp = false;     // guest: the leaderboard of the current level is shown
 int g_joinAsks = 0;               // guest: how many times we asked to be brought into the host's level
+bool g_prompt = false;  // guest: the portal is waiting for "join the host" or "stay in the world"
+int g_promptLevel = 1;  // the level the prompt would start
 StateMsg g_lastSent{-1, 0, -1, 0, 0};  // host
 unsigned g_steps = 0;
 int g_generated = 0;   // the level just generated (its start is taken at the next Tick), 0 if none
@@ -121,6 +128,44 @@ bool OnTheWay(yyc::CInstance* self) { return Exists(self, kObjTransition) || Exi
 // The level a VoidLoad from here goes to: the next one in the Void, the first one from the world.
 int NextLevel(yyc::CInstance* self) { return InVoid(self) ? Level() + 1 : 1; }
 
+// The guest's choice when it uses the portal itself: play the host's Void, or stay in the world. It is drawn in the
+// world's GUI and answered in the local player's step; no message is sent until "join" is picked.
+struct PromptLayout {
+    gui::Rect box, join, stay;
+};
+
+PromptLayout PromptRects() {
+    const double width = gui::GuiWidth(), height = gui::GuiHeight();
+    const double boxWidth = (std::min)(560.0, (std::max)(320.0, width - 80.0));
+    const double boxHeight = (std::min)(230.0, (std::max)(180.0, height - 80.0));
+    const double x = (width - boxWidth) / 2, y = (height - boxHeight) / 2;
+    constexpr double kGap = 16, kButtonHeight = 48;
+    const double buttonWidth = (boxWidth - kGap * 3) / 2;
+    const double buttonTop = y + boxHeight - kButtonHeight - kGap;
+    return {{x, y, x + boxWidth, y + boxHeight},
+            {x + kGap, buttonTop, x + kGap + buttonWidth, buttonTop + kButtonHeight},
+            {x + kGap * 2 + buttonWidth, buttonTop, x + kGap * 2 + buttonWidth * 2, buttonTop + kButtonHeight}};
+}
+
+void OpenPrompt(int level) {
+    g_prompt = true;
+    g_promptLevel = (std::max)(1, level);
+    Log("void: the portal asks - start level %d with the host, or stay in the world", g_promptLevel);
+}
+
+void ClosePrompt(const char* why) {
+    if (!g_prompt) return;
+    g_prompt = false;
+    Log("void: %s", why);
+}
+
+void JoinPrompt(yyc::CInstance* self) {
+    const int level = g_promptLevel;
+    g_prompt = false;
+    dungeons::GuestAsk(self, kPlaceVoid + level);
+    Log("void: asked the host to go to level %d", level);
+}
+
 yyc::RValue* CallZoneGoTo(yyc::ScriptFn fn, yyc::CInstance* self, int zone, yyc::RValue* result) {
     yyc::RValue target = yyc::Real(zone);
     yyc::RValue* args[1] = {&target};
@@ -135,6 +180,18 @@ yyc::RValue* __cdecl VoidLoadHook(yyc::CInstance* self, yyc::CInstance* other, y
     if (IsGuest()) {
         if (g_going) return g_origVoidLoad(self, other, result, argc, args);
         const int level = NextLevel(self);
+        if (!InVoid(self)) {
+            // A guest starting a Void run from the world chooses first. If the host is already inside, there is no
+            // safe "stay" (the shared room would be the host's Void), so the late-join path is automatic.
+            if (g_state.level > 0) {
+                g_joinAsks = 0;
+                net::Send(kVoidJoin, nullptr, 0);
+                Log("void: the host is in level %d - joining it", g_state.level);
+            } else if (!g_prompt) {
+                OpenPrompt(level);
+            }
+            return result;
+        }
         dungeons::GuestAsk(self, kPlaceVoid + level);
         Log("void: asked the host to go to level %d", level);
         return result;
@@ -282,6 +339,60 @@ int Place(yyc::CInstance* any) {
     return room == yyc::kRoomGame && !Off() && InVoid(any) ? kPlaceVoid + (std::max)(1, Level()) : room;
 }
 
+bool PromptOpen() { return g_prompt; }
+
+bool PromptInput(yyc::CInstance* player) {
+    if (!g_prompt) return false;
+    if (player == nullptr || !Connected() || !IsGuest() || InVoid(player)) {
+        ClosePrompt("the portal choice is no longer valid");
+        return false;
+    }
+    gui::Begin(player);
+    const PromptLayout layout = PromptRects();
+    const double mx = gui::MouseX(), my = gui::MouseY();
+    const bool clicked = gui::MousePressed();
+    const bool join =
+        (clicked && layout.join.Contains(mx, my)) || gui::KeyPressed(VK_RETURN) || gui::KeyPressed(kKeyJoin);
+    const bool stay = (clicked && layout.stay.Contains(mx, my)) || gui::KeyPressed(kKeyStay);
+    if (join) {
+        JoinPrompt(player);
+        return true;
+    }
+    if (stay) {
+        ClosePrompt("staying in the world");
+        return true;
+    }
+    return true;  // the local player stands still while the choice is up
+}
+
+void Draw(yyc::CInstance* self) {
+    if (!g_prompt || self == nullptr) return;
+    gui::Begin(self);
+    const double width = gui::GuiWidth(), height = gui::GuiHeight();
+    const PromptLayout layout = PromptRects();
+    const int shell = gui::Rgb(22, 32, 39), surface = gui::Rgb(41, 56, 63), mint = gui::Rgb(133, 228, 184);
+    gui::Fill({0, 0, width, height}, 0, 0.45);
+    gui::Fill(layout.box, shell);
+    gui::Frame(layout.box, mint);
+    const double cx = (layout.box.x1 + layout.box.x2) / 2;
+    gui::Text(cx, layout.box.y1 + 30, "the void", 1.45, mint, gui::kAlignCenter);
+    const std::string first = "This starts the Void, level " + std::to_string(g_promptLevel) + ".";
+    gui::Text(cx, layout.box.y1 + 68, first, 0.85, gui::kWhite, gui::kAlignCenter);
+    gui::Text(cx, layout.box.y1 + 94, "Join the host, or stay in the world?", 0.85, gui::kWhite,
+              gui::kAlignCenter);
+    const double mx = gui::MouseX(), my = gui::MouseY();
+    for (int i = 0; i < 2; ++i) {
+        const gui::Rect& button = i == 0 ? layout.join : layout.stay;
+        const bool hover = button.Contains(mx, my);
+        gui::Fill(button, hover ? mint : surface);
+        gui::Frame(button, mint);
+        gui::Text((button.x1 + button.x2) / 2, (button.y1 + button.y2) / 2,
+                  i == 0 ? "join the void (y)" : "stay here (n)", 0.85, hover ? shell : gui::kWhite,
+                  gui::kAlignCenter);
+    }
+    gui::End();
+}
+
 bool InstallHooks(bool (*isHost)(), bool (*isGuest)()) {
     g_isHost = isHost;
     g_isGuest = isGuest;
@@ -380,9 +491,13 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
 
 void Tick(yyc::CInstance* localPlayer) {
     ++g_steps;
+    if (g_prompt && (!Connected() || !IsGuest() || InVoid(localPlayer) || g_state.level > 0)) {
+        ClosePrompt(g_state.level > 0 ? "the host started the Void - everyone follows"
+                                      : "the portal choice closed with the session");
+    }
     // A guest that joined after the run started is in the world while the host is in the Void: it has the host's
     // state but never saw the seed or the "everyone to place 1000+N". Ask to be brought in, until it is.
-    if (!Off() && IsGuest() && !InVoid(localPlayer) && g_state.level > 0 && g_joinAsks < 12 &&
+    if (!Off() && IsGuest() && !InVoid(localPlayer) && !g_prompt && g_state.level > 0 && g_joinAsks < 12 &&
         g_steps % kJoinAskEverySteps == 0) {
         ++g_joinAsks;
         net::Send(kVoidJoin, nullptr, 0);
@@ -427,6 +542,8 @@ void Reset() {
     g_going = false;
     g_leaderboardUp = false;
     g_joinAsks = 0;
+    g_prompt = false;
+    g_promptLevel = 1;
 }
 
 }  // namespace coop::voidzone

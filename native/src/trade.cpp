@@ -394,8 +394,14 @@ bool Handle(const net::Message& m, yyc::CInstance* p) {
 }
 
 bool Input(yyc::CInstance* p) {
-    input::Capture(open || waitRelease);
     if (session::CurrentRole() == session::Role::kNone) return false;
+    if (voidzone::PromptOpen()) {
+        input::Capture(false);  // the prompt itself has to read the real mouse and keys
+        const bool handled = voidzone::PromptInput(p);
+        input::Capture(handled);  // the game stays still while the choice is up (and for the closing step)
+        if (handled) return true;
+    }
+    input::Capture(open || waitRelease);
     input::ReadPhone read;
     if (Host() && pair.id && Clock::now() > pair.expires) Finish(Aborted, p);
     gui::Begin(p);

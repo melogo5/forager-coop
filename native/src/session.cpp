@@ -623,7 +623,7 @@ yyc::RValue* __cdecl IsMenuOpenHook(yyc::CInstance* self, yyc::CInstance* other,
                                     yyc::RValue** args) {
     if (g_role == Role::kNone || self == nullptr) return g_origIsMenuOpen(self, other, result, argc, args);
     const bool menuAware = IsMenuAware(self, static_cast<int>(yyc::GetBuiltinReal(self, yyc::va::YYVar_object_index)));
-    if (menuAware && !trade::Open()) return g_origIsMenuOpen(self, other, result, argc, args);
+    if (menuAware && !trade::Open() && !voidzone::PromptOpen()) return g_origIsMenuOpen(self, other, result, argc, args);
     yyc::Free(result);
     *result = yyc::Real(menuAware ? 1 : 0);
     return result;

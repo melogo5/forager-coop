@@ -13,6 +13,7 @@
 #include "log.h"
 #include "puppet.h"
 #include "skills.h"
+#include "voidzone.h"
 
 namespace coop::skilltab {
 
@@ -298,6 +299,7 @@ void __cdecl WorldGuiEndHook(yyc::CInstance* self, yyc::CInstance* other) {
     yyc::CInstance* control = g_open ? yyc::FindInstance(g_control) : nullptr;
     if (control != nullptr) DrawOpenTree(control);
     trade::Draw(self);
+    voidzone::Draw(self);
     g_origWorldGuiEnd(self, other);
 }
 

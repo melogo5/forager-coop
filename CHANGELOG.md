@@ -10,6 +10,8 @@ One line per change; group related fixes into one line.
 
 - The Void together: a guest who joins while the host is already inside is brought into the current level, and a
   level start that lands in water or in a solid is moved to the nearest free tile (and is used for respawns too).
+- At the Void portal a guest now chooses: play the host's Void, or stay in the world. Nothing is asked of the host
+  until the guest picks.
 - Key chests never eat a key: if the host cannot use it, the guest gets the key back and can try again.
 - Fewer disconnects: Steam links tolerate a longer silence and a slow greeting, a failed Steam packet is retried,
   and a guest reconnects to the host instead of dropping to the menu. A short network hiccup no longer wipes the
