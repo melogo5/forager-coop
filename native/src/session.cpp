@@ -89,6 +89,11 @@ constexpr unsigned kGuestGiveUpSteps = 1800;         // ~30 s without the host: 
 // replicas, puppets and chest ids. The reset still comes if the link stays away, and the guest still goes to the
 // menu at kGuestGiveUpSteps.
 constexpr unsigned kOfflineGraceSteps = 600;
+// A Steam guest whose link went away may come back under the same peer id (net::RememberedSteamPeer): hold its
+// puppet, stations and chest keys this long first, so a dropout does not cost them. A guest that left on purpose
+// is not remembered by net.cpp, so the hold never applies to it.
+constexpr unsigned kPeerLeftGraceSteps = 600;
+std::map<net::PeerId, unsigned> g_peerMissingSince;  // host: when the link of a held peer went away
 constexpr uint32_t kScriptIsMenuOpen = 0x00835040;
 constexpr int kObjPlayer = yyc::obj::player;
 constexpr int kParMenu = 238;
@@ -489,6 +494,7 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         return std::find(list.begin(), list.end(), peer) != list.end();
     };
     for (const net::PeerId peer : peers) {
+        g_peerMissingSince.erase(peer);  // linked again: nothing of its was taken away
         if (known(g_peers, peer)) continue;
         Log("session: player %u joined", peer);
         const HelloMsg hello{OurProtocol()};
@@ -498,8 +504,21 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
             storage::OnPeerJoined(peer);
         }
     }
+    std::vector<net::PeerId> present = peers;
     for (const net::PeerId peer : g_peers) {
         if (known(peers, peer)) continue;
+        // The link went away. A Steam guest that lost its network for a moment comes back as itself
+        // (net::RememberedSteamPeer): keep its puppet, stations and chest keys until the grace is over, or a
+        // dropout would cost them and the guest would return as a stranger.
+        if (net::RememberedSteamPeer(peer)) {
+            const auto [entry, first] = g_peerMissingSince.try_emplace(peer, g_steps);
+            if (first) Log("session: player %u's link is gone - holding its state", peer);
+            if (first || g_steps - entry->second < kPeerLeftGraceSteps) {
+                present.push_back(peer);
+                continue;
+            }
+        }
+        g_peerMissingSince.erase(peer);
         Log("session: player %u left", peer);
         trade::PeerLeft(peer);
         g_versions.erase(peer);
@@ -513,7 +532,7 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         puzzles::OnPeerLeft();
         chests::OnPeerLeft(localPlayer, peer);
     }
-    g_peers = peers;
+    g_peers = present;
 }
 
 // Guests the host takes at once. Testing aid: COOP_DEBUG_MAX_GUESTS=<n> takes fewer (up to 3).
@@ -926,6 +945,7 @@ void Leave() {
     g_hadPeer = false;
     g_offlineWiped = false;
     g_peers.clear();
+    g_peerMissingSince.clear();
     g_remotes.clear();
     character::Reset();
     familiars::Reset();

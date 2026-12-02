@@ -1,8 +1,8 @@
 # Wi-Fi dropout test plan (two PCs)
 
 How to verify that a one- or two-second network dropout no longer ends a co-op session, and where the real
-boundary now sits. Written for the changes in `native/src/net.cpp` and `native/src/session.cpp` (commit
-`e5af227`); the code cannot be tested in CI, only on two real PCs in the game.
+boundary now sits. Written for the network changes in `native/src/net.cpp` and `native/src/session.cpp`; the code cannot be tested in
+CI, only on two real PCs in the game.
 
 ## What the code does now
 
@@ -16,6 +16,8 @@ boundary now sits. Written for the changes in `native/src/net.cpp` and `native/s
 | Steam grace | **30 s** | `net.cpp` `kSteamGraceMs` | No silence check on a brand-new link |
 | Keepalive ping | **1 s** | `net.cpp` `kPingEveryMs` | Pings down each Steam link; also marks the link as heard |
 | TCP connect timeout | **3 s** | `net.cpp` `kConnectMs` | A join gives up on an unreachable host and retries every 1 s |
+| Peer id memory | **30 s** | `net.cpp` `kPeerIdMemoryMs` | Host: a guest that dropped keeps its peer id for a reconnect |
+| Peer state hold | ~**10 s** | `session.cpp` `kPeerLeftGraceSteps` | Host: the peer's puppet, stations and chest keys wait for it |
 | LAN announce | 2 Hz | `session.cpp` | Not gameplay traffic |
 
 Gameplay traffic is TCP (`7790`) or Steam P2P. UDP (`7791`) is only the LAN announcement, so a packet loss test
@@ -58,15 +60,18 @@ PASS / PARTIAL / FAIL per case, using the logs and what both players see.
 **Expected on a longer dropout (5–10 s)**:
 
 - Guest: `net: Steam link to the host is gone - reconnecting`, then traffic resumes.
-- Host: either **no** new `connected through Steam` line (the old link is reused — this is the good outcome), or
-  `net: guest N connected through Steam` + `net: guest N greeted` with a **new** peer id (the old link timed out
-  and the guest reconnected as a new peer). Record which one happened; both are inside the current design.
+- Host: `session: player N's link is gone - holding its state`, and then **no** `session: player N left`. When
+  the guest's frames arrive again, either the old link is reused (no `connected through Steam` line at all) or a
+  new link logs `net: guest N connected through Steam (<id>) - back after a dropout` with the **same N**.
+- A `connected through Steam` line **without** `- back after a dropout`, or a peer id different from the one the
+  guest had before the drop, is a FAIL: record both ids and the host lines around them.
 - Guest: still **no** `session: peer gone` (offline stayed under the 10 s grace).
 
 **Expected past the grace (over ~10 s)**:
 
 - `session: peer gone` on the guest, followed by a re-sync. The session continues; this is the old behaviour and
   is acceptable for an outage this long.
+- Host: `session: player N left` once the hold is over. The guest comes back as a new peer and re-syncs.
 
 **Expected past the give-up (over ~30 s)**:
 
@@ -85,12 +90,12 @@ Run them in order; each one starts from a connected session with the network bac
 | D1 | Steam | guest | 1 s | Nothing in the logs; no visible interruption |
 | D2 | Steam | guest | 2 s | The target case: no `reconnecting`, no new peer, no `peer gone` |
 | D3 | Steam | guest | 4 s | Still nothing — under the 5 s retry |
-| D4 | Steam | guest | 6 s | `reconnecting` on the guest; record whether the host keeps the peer id; **no** `peer gone` |
-| D5 | Steam | guest | 9 s | Same as D4, just under the 10 s grace; if `peer gone` appears here, the grace is too tight in practice |
+| D4 | Steam | guest | 6 s | `reconnecting` on the guest; host holds the peer (`player N's link is gone`), no `player N left`, same id; **no** `peer gone` |
+| D5 | Steam | guest | 9 s | Same as D4, just under the 10 s grace; if `peer gone` or `player N left` appears here, a grace is too tight in practice |
 | D6 | Steam | guest | 12 s | `peer gone` expected; session continues, world re-syncs |
 | D7 | Steam | guest | 35 s | Guest returns to the menu with `the host is gone` |
 | D8 | Steam | host | 2 s | Guest sees no interruption; no `reconnecting` on the guest |
-| D9 | Steam | host | 6 s | Guest may reconnect; record peer id; guest must stay in session |
+| D9 | Steam | host | 6 s | Guest may reconnect; host keeps peer N (hold line, no `player N left`); guest stays in session |
 | D10 | Steam | guest | 5 × 2 s, 15 s apart | One continuous session through all five |
 | D11 | TCP/LAN | guest | 2 s | TCP usually survives: no `connection to peer 0 closed`; if it does close, record it — that is the router's reset, not the mod |
 | D12 | TCP/LAN | guest | 5 s | `net: connection to peer 0 closed`, then `net: connected to <ip>:7790` within ~1–2 s of the network returning; host logs `net: guest M connected from <ip>` and `net: guest M greeted` with a new peer id |
@@ -125,11 +130,13 @@ Check both screens, then answer yes/no:
 
 These are open questions, not known answers:
 
-- Does the host keep the guest's peer id when a 6–9 s dropout forces the guest to rebuild the Steam link? The
-  code can go either way: if the host's own sends failed, its link is gone and the returning guest gets a new
-  peer id (`NewSteamGuest`); if only the guest's sends failed, the host's link is still in `g_connections` and
-  `FindSteam` returns it, so the session resumes on the old id. Whichever is observed, it decides whether
-  "reuse the peer id" is still needed in `net.cpp`.
+- Does the reconnecting guest really keep its puppet, stations and chest keys? The host now remembers the peer id
+  for 30 s and holds the peer's state for ~10 s, so a 6–9 s dropout should end with no `player N left` at all.
+  Watch for the hold expiring before the guest's frames arrive, and for the host's ~10 s hold and the guest's own
+  ~10 s grace (`peer gone`) expiring at nearly the same moment.
+- Which of the two reconnect shapes happens: the old Steam link survives (only the guest's sends failed) and the
+  session resumes with no `connected through Steam` line, or the host's link died too and the remembered id makes
+  the new link log `- back after a dropout`. Both should keep the same peer id; the logs should say which.
 - Is the 5 s send retry in practice enough for a 2 s Wi-Fi dropout, including the time the router takes to
   reassociate the client?
 - Is the 10 s grace the right size — does `peer gone` ever appear for an outage shorter than 10 s?

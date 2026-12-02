@@ -12,6 +12,8 @@ One line per change; group related fixes into one line.
   level start that lands in water or in a solid is moved to the nearest free tile (and is used for respawns too).
 - At the Void portal a guest now chooses: play the host's Void, or stay in the world. Nothing is asked of the host
   until the guest picks.
+- A guest whose connection drops for a few seconds comes back as the same player: the host keeps its puppet, its
+  stations and its chest keys while it reconnects, instead of clearing them and taking the guest as a newcomer.
 - Key chests never eat a key: if the host cannot use it, the guest gets the key back and can try again.
 - Fewer disconnects: Steam links tolerate a longer silence and a slow greeting, a failed Steam packet is retried
   for a few seconds (so a second of lost Wi-Fi no longer tears the link down), and a guest reconnects to the host

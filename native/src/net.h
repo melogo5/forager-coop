@@ -40,6 +40,9 @@ bool IsConnected();
 bool ListenFailed();
 // The peers linked right now, in the order they connected.
 std::vector<PeerId> Peers();
+// Host: `peer` was a Steam guest whose link ended without a goodbye and may come back under the same id (a
+// dropout, a crash). The id is kept for ~30 s; session.cpp holds the peer's state meanwhile.
+bool RememberedSteamPeer(PeerId peer);
 // Host: to every guest; guest: to the host. False if not connected or a send failed.
 bool Send(uint8_t type, const void* payload, size_t size);
 // To one peer only; false if it is not connected or the send failed.
