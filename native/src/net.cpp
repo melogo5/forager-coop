@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 #include "log.h"
 #include "steam.h"
@@ -23,25 +24,36 @@ namespace coop::net {
 namespace {
 
 constexpr int kRetryMs = 1000;
+constexpr DWORD kConnectMs = 3000;  // a TCP join gives up on an unreachable host this soon and tries again
+// A Steam packet that Steam refuses (session setup, congestion, the peer's Wi-Fi away for a moment) is retried
+// for this long before the link is given up.
+constexpr int kSteamSendTries = 100;
+constexpr DWORD kSteamSendRetryMs = 50;
+constexpr DWORD kPeerIdMemoryMs = 30000;
+// Host: how long a Steam guest's peer id is remembered after its link ends without a goodbye. A reconnect inside
+// this window comes back as the same player - the same puppet, stations and chest keys (session.cpp holds those
+// for its own, shorter grace).
 constexpr size_t kMaxBody = 8 * 1024 * 1024;  // a whole late-game save fits; bigger means a broken peer
 constexpr size_t kHeaderSize = 4;              // u32 little-endian body size
 constexpr uint8_t kNetClose = 0;               // a frame of this type: the sender closes the link (Steam P2P has no
                                                // "connection closed" of its own); never handed up
 constexpr size_t kP2PChunk = 512 * 1024;       // a reliable Steam P2P packet takes up to 1 MB
 constexpr DWORD kSteamIdleMs = 2;              // the Steam receive thread's nap when nothing has arrived
-constexpr DWORD kSteamGraceMs = 15000;         // a new Steam link is not checked for this long (being set up)
+constexpr DWORD kSteamGraceMs = 30000;         // a new Steam link is not checked for this long (being set up)
 constexpr uint8_t kNetPing = 0xFF;             // a frame of this type: "still here" (Steam links); never handed up
 constexpr DWORD kPingEveryMs = 1000;
 // A Steam link silent this long is gone. Steam's own session state is no help: as long as we keep sending, Steam
 // keeps "connecting" to a peer that has quit (PLAYTEST2: a guest who left stayed in the game).
-constexpr DWORD kSteamSilentMs = 10000;
+// 30 s, not 10: one long load, an overlay hitch or a relay stall is not a lost peer, and dropping a live guest
+// mid-join was a common "disconnect" in playtests.
+constexpr DWORD kSteamSilentMs = 30000;
 // The guest's first frame: this greeting. Until it comes the host shows the link to nobody, sends it nothing, and
 // takes nothing from it; a link that does not greet within kGreetMs (anything that is not our patch: a port scan,
 // a stuck client) is closed, so it cannot hold a guest slot. Never handed up.
 constexpr uint8_t kNetHello = 0xFE;
 constexpr char kGreeting[] = "FCOOP1";
 constexpr size_t kGreetingSize = sizeof(kGreeting) - 1;
-constexpr DWORD kGreetMs = 10000;
+constexpr DWORD kGreetMs = 20000;  // a slow Steam session setup or a long load may delay the greeting
 // Frames waiting to go to one peer. A peer that stops reading (suspended, its network gone quiet) would make the
 // queue grow for good: past this much the link is dropped.
 constexpr size_t kMaxQueued = 96 * 1024 * 1024;
@@ -58,6 +70,7 @@ struct Connection {
     PeerId id = kHostPeer;
     std::atomic<bool> greeted{false};  // host: the guest's greeting came (always true on a guest)
     std::atomic<bool> dropped{false};  // Stop() let go of it: whatever still arrives is not queued
+    std::atomic<bool> saidBye{false};  // Steam: the peer sent kNetClose - a goodbye, not a dropout
     std::vector<uint8_t> pending;      // Steam: bytes of a frame still coming (Steam receive thread only)
     DWORD since = GetTickCount();
     std::atomic<DWORD> heard{GetTickCount()};  // Steam: when the last packet came
@@ -89,7 +102,15 @@ int g_maxGuests = 0;                          // host
 std::atomic<bool> g_steamHosting{false};      // host: Steam guests are taken too
 std::atomic<unsigned> g_steamGeneration{0};   // Stop() bumps it: the Steam receive thread ends
 std::atomic<unsigned> g_steamThreadGeneration{~0u};  // the generation a Steam receive thread was started for
+std::atomic<uint64_t> g_steamJoinTarget{0};          // guest: the host's Steam account, for a reconnect
 std::atomic<bool> g_listenFailed{false};
+
+// Host, under g_lock: a Steam account's peer id after a link that ended without a goodbye, for kPeerIdMemoryMs.
+struct RememberedPeer {
+    PeerId id;
+    DWORD at;
+};
+std::unordered_map<uint64_t, RememberedPeer> g_steamPeerIds;
 
 bool RecvExact(SOCKET s, uint8_t* buffer, size_t size) {
     size_t done = 0;
@@ -136,7 +157,8 @@ bool Enqueue(Connection& connection, const FramePtr& frame) {
     {
         std::lock_guard<std::mutex> guard(connection.queueLock);
         if (connection.closing) return false;
-        if (connection.queued + frame->size() > kMaxQueued) {
+        const bool ping = frame->size() == kHeaderSize + 1 && (*frame)[kHeaderSize] == kNetPing;
+        if (connection.queued + frame->size() > kMaxQueued && !ping) {
             Log("net: peer %u does not take what we send (%zu bytes waiting) - dropping it", connection.id,
                 connection.queued);
             connection.closing = connection.abandon = true;
@@ -156,7 +178,17 @@ bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
     if (connection.steamId != 0) {
         for (size_t at = 0; at < frame.size(); at += kP2PChunk) {
             const size_t size = (std::min)(kP2PChunk, frame.size() - at);
-            if (!steam::SendP2P(connection.steamId, frame.data() + at, static_cast<uint32_t>(size))) return false;
+            // Steam can transiently refuse a packet (session setup, congestion, a full buffer), and a peer whose
+            // Wi-Fi dropped for a second or two refuses them all until it is back. One refusal used to end the
+            // link after a second of retries, and every such end is a reconnect: at the host a new peer id, a new
+            // puppet and forgotten drops. Wait a dropout out instead; only this link's writer waits, and the queue
+            // cap still drops a peer that never reads again.
+            bool ok = false;
+            for (int attempt = 0; attempt < kSteamSendTries && !ok; ++attempt) {
+                ok = steam::SendP2P(connection.steamId, frame.data() + at, static_cast<uint32_t>(size));
+                if (!ok) Sleep(kSteamSendRetryMs);
+            }
+            if (!ok) return false;
         }
         return true;
     }
@@ -164,7 +196,15 @@ bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
     while (sent < frame.size()) {
         const int n = send(connection.socket, reinterpret_cast<const char*>(frame.data() + sent),
                            static_cast<int>(frame.size() - sent), 0);
-        if (n <= 0) return false;
+        if (n <= 0) {
+            // A signal or a full local buffer is not a dead peer; a reset or a closed socket is.
+            const int error = WSAGetLastError();
+            if (error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAENOBUFS) {
+                Sleep(20);
+                continue;
+            }
+            return false;
+        }
         sent += static_cast<size_t>(n);
     }
     return true;
@@ -175,11 +215,24 @@ void Forget(const ConnectionPtr& connection) {
     g_connections.erase(std::remove(g_connections.begin(), g_connections.end(), connection), g_connections.end());
 }
 
+// Host: keeps a Steam guest's id after a link that ended without a goodbye (a dropout, a crash), so a reconnect
+// inside kPeerIdMemoryMs comes back as the same player. A clean end forgets it: the guest left on purpose.
+void RememberPeer(const ConnectionPtr& connection, bool clean) {
+    if (connection->steamId == 0 || connection->id == kHostPeer) return;  // the guest's own link has a fixed id
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (clean || connection->saidBye) {
+        g_steamPeerIds.erase(connection->steamId);
+        return;
+    }
+    g_steamPeerIds[connection->steamId] = RememberedPeer{connection->id, GetTickCount()};
+}
+
 // The writer's last act: the link is over for both directions. A TCP receive loop wakes up from recv() and ends.
 void EndLink(const ConnectionPtr& connection, bool clean) {
     Forget(connection);
     if (connection->steamId != 0) {
         if (clean) Write(*connection, *Frame(kNetClose, nullptr, 0));  // Steam says nothing when a link ends: we do
+        RememberPeer(connection, clean);
         steam::CloseP2P(connection->steamId);
         return;
     }
@@ -293,22 +346,27 @@ void ReceiveLoop(ConnectionPtr connection) {
     Close(*connection, true);
 }
 
+// Under g_lock: is a link with this id listed (greeted or not)?
+bool IdInUse(PeerId id) {
+    return std::any_of(g_connections.begin(), g_connections.end(),
+                       [id](const ConnectionPtr& c) { return c->id == id; });
+}
+
 // Under g_lock: the next guest id, skipping the host's and any still in use.
 PeerId NextGuestId() {
-    const auto inUse = [](PeerId id) {
-        return std::any_of(g_connections.begin(), g_connections.end(),
-                           [id](const ConnectionPtr& c) { return c->id == id; });
-    };
-    while (g_nextGuestId == kHostPeer || inUse(g_nextGuestId)) ++g_nextGuestId;
+    while (g_nextGuestId == kHostPeer || IdInUse(g_nextGuestId)) ++g_nextGuestId;
     return g_nextGuestId++;
 }
 
 // Host: a new guest's link, listed at once (so two guests connecting together cannot both take the last slot);
-// nullptr if the session is full or hosting stopped meanwhile.
-ConnectionPtr AddGuest(SOCKET s, uint64_t steamId, unsigned generation, const std::atomic<unsigned>& current) {
+// nullptr if the session is full or hosting stopped meanwhile. `wanted` (a Steam guest's remembered id) is used
+// when it is still free; anything else gets the next unused id.
+ConnectionPtr AddGuest(SOCKET s, uint64_t steamId, unsigned generation, const std::atomic<unsigned>& current,
+                       PeerId wanted = kHostPeer) {
     std::lock_guard<std::mutex> guard(g_lock);
     if (current != generation || static_cast<int>(g_connections.size()) >= g_maxGuests) return nullptr;
-    ConnectionPtr connection = NewConnection(s, steamId, NextGuestId(), false);
+    const PeerId id = wanted != kHostPeer && !IdInUse(wanted) ? wanted : NextGuestId();
+    ConnectionPtr connection = NewConnection(s, steamId, id, false);
     g_connections.push_back(connection);
     return connection;
 }
@@ -360,6 +418,33 @@ void HostThread(uint16_t port, unsigned generation) {
     Log("net: stopped hosting");
 }
 
+// connect() on a blocking socket waits ~20 s for a host that is not answering (a router reboot, the Wi-Fi gone
+// for a moment): the guest showed "connecting" long after the network was back. Non-blocking connect, a short
+// wait, then the join thread retries every kRetryMs as usual.
+bool ConnectWithTimeout(SOCKET s, const sockaddr* address, int addressLength, DWORD timeoutMs) {
+    u_long nonBlocking = 1;
+    if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0) return connect(s, address, addressLength) == 0;
+    const int started = connect(s, address, addressLength);
+    bool connected = started == 0;
+    if (!connected && WSAGetLastError() == WSAEWOULDBLOCK) {
+        fd_set writable, failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        FD_SET(s, &writable);
+        FD_SET(s, &failed);
+        timeval wait{static_cast<long>(timeoutMs / 1000), static_cast<long>(timeoutMs % 1000) * 1000};
+        const int ready = select(0, nullptr, &writable, &failed, &wait);
+        if (ready > 0 && FD_ISSET(s, &writable)) {
+            int error = 0, length = sizeof(error);
+            connected = getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 &&
+                        error == 0;
+        }
+    }
+    u_long blocking = 0;
+    ioctlsocket(s, FIONBIO, &blocking);
+    return connected;
+}
+
 void JoinThread(std::string host, uint16_t port, unsigned generation) {
     while (g_joinGeneration == generation) {
         addrinfo hints{};
@@ -370,7 +455,8 @@ void JoinThread(std::string host, uint16_t port, unsigned generation) {
         SOCKET s = INVALID_SOCKET;
         if (getaddrinfo(host.c_str(), service.c_str(), &hints, &result) == 0 && result != nullptr) {
             s = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-            if (s != INVALID_SOCKET && connect(s, result->ai_addr, static_cast<int>(result->ai_addrlen)) != 0) {
+            if (s != INVALID_SOCKET &&
+                !ConnectWithTimeout(s, result->ai_addr, static_cast<int>(result->ai_addrlen), kConnectMs)) {
                 closesocket(s);
                 s = INVALID_SOCKET;
             }
@@ -448,7 +534,10 @@ bool FeedSteam(const ConnectionPtr& connection, const std::vector<uint8_t>& data
         }
         if (pending.size() - at < kHeaderSize + size) break;
         const uint8_t* body = h + kHeaderSize;
-        if (body[0] == kNetClose) return false;
+        if (body[0] == kNetClose) {
+            connection->saidBye = true;
+            return false;
+        }
         if (body[0] != kNetPing) Deliver(connection, body, size);
         at += kHeaderSize + size;
     }
@@ -459,22 +548,57 @@ bool FeedSteam(const ConnectionPtr& connection, const std::vector<uint8_t>& data
 // Host: a packet from a Steam account with no link yet - a new guest if steam.cpp accepted it (in our lobby).
 ConnectionPtr NewSteamGuest(uint64_t steamId, unsigned generation) {
     if (!g_steamHosting || !steam::IsAccepted(steamId)) return nullptr;
-    ConnectionPtr connection = AddGuest(INVALID_SOCKET, steamId, generation, g_steamGeneration);
+    // A guest that lost its link a moment ago comes back as itself: the same peer id, so its puppet, stations and
+    // chest keys are still its own (session.cpp holds them while the link is away).
+    PeerId wanted = kHostPeer;
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        const auto remembered = g_steamPeerIds.find(steamId);
+        if (remembered != g_steamPeerIds.end()) {
+            if (GetTickCount() - remembered->second.at < kPeerIdMemoryMs) wanted = remembered->second.id;
+            g_steamPeerIds.erase(remembered);
+        }
+    }
+    ConnectionPtr connection = AddGuest(INVALID_SOCKET, steamId, generation, g_steamGeneration, wanted);
     if (connection == nullptr) {
         Log("net: rejecting Steam account %llu, the session is full", static_cast<unsigned long long>(steamId));
         steam::CloseP2P(steamId);
         return nullptr;
     }
-    Log("net: guest %u connected through Steam (%llu)", connection->id, static_cast<unsigned long long>(steamId));
+    Log("net: guest %u connected through Steam (%llu)%s", connection->id, static_cast<unsigned long long>(steamId),
+        wanted != kHostPeer ? " - back after a dropout" : "");
     StartWriter(connection);
     return connection;
 }
 
+// Guest: opens (or re-opens) the link to the host's Steam account. The greeting's first packet opens the P2P
+// session; a later reconnect uses the same path.
+void OpenSteamJoinLink(uint64_t hostSteamId) {
+    ConnectionPtr connection;
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        for (const auto& existing : g_connections) {
+            if (existing->steamId == hostSteamId) return;  // already connected (or connecting)
+        }
+        connection = NewConnection(INVALID_SOCKET, hostSteamId, kHostPeer, true);
+        g_connections.push_back(connection);
+    }
+    Enqueue(*connection, Greeting());
+    StartWriter(connection);
+    if (const ConnectHandler onConnect = g_onConnect.load()) onConnect(kHostPeer);
+}
+
 // Every second: a ping down each Steam link, and links silent for too long (the peer quit, crashed or lost Steam)
-// or that never greeted are let go.
+// or that never greeted are let go. A guest whose Steam link is gone opens a new one instead of waiting for the
+// menu: Steam has no reconnect of its own.
 void CheckSteamLinks() {
     const FramePtr ping = Frame(kNetPing, nullptr, 0);
     const DWORD now = GetTickCount();
+    const uint64_t target = g_steamJoinTarget.load();
+    if (target != 0 && FindSteam(target) == nullptr) {
+        Log("net: Steam link to the host is gone - reconnecting");
+        OpenSteamJoinLink(target);
+    }
     for (const auto& connection : AllConnections()) {
         if (connection->steamId == 0) continue;
         if (!connection->greeted && now - connection->since > kGreetMs) {
@@ -496,8 +620,11 @@ void SteamThread(unsigned generation) {
     DWORD lastCheck = GetTickCount();
     while (g_steamGeneration == generation) {
         bool any = false;
+        // A bounded batch: a large world snapshot must not keep this thread draining packets forever, or the
+        // keepalive pings below never go out and the host drops a live guest mid-join.
+        int budget = 64;
         uint64_t from = 0;
-        while (g_steamGeneration == generation && steam::ReadP2P(&data, &from)) {
+        while (budget-- > 0 && g_steamGeneration == generation && steam::ReadP2P(&data, &from)) {
             any = true;
             ConnectionPtr connection = FindSteam(from);
             if (connection == nullptr) connection = NewSteamGuest(from, generation);
@@ -541,14 +668,8 @@ void StartJoinSteam(uint64_t hostSteamId) {
     if (!steam::Ready()) return;
     EnsureSteamThread();
     Log("net: connecting to Steam account %llu", static_cast<unsigned long long>(hostSteamId));
-    ConnectionPtr connection = NewConnection(INVALID_SOCKET, hostSteamId, kHostPeer, true);
-    {
-        std::lock_guard<std::mutex> guard(g_lock);
-        g_connections.push_back(connection);
-    }
-    Enqueue(*connection, Greeting());  // its first packet opens the P2P session
-    StartWriter(connection);
-    if (const ConnectHandler onConnect = g_onConnect.load()) onConnect(kHostPeer);
+    g_steamJoinTarget = hostSteamId;
+    OpenSteamJoinLink(hostSteamId);  // its first packet opens the P2P session
 }
 
 void StartJoin(const std::string& host, uint16_t port) {
@@ -560,6 +681,7 @@ void Stop() {
     ++g_hostGeneration;
     ++g_steamGeneration;
     g_steamHosting = false;
+    g_steamJoinTarget = 0;
     std::vector<ConnectionPtr> connections;
     {
         std::lock_guard<std::mutex> guard(g_lock);
@@ -569,6 +691,7 @@ void Stop() {
             g_listener = INVALID_SOCKET;
         }
         g_inbox.clear();
+        g_steamPeerIds.clear();
     }
     // Each writer sends what is queued (the host's goodbye) - for a short while at most - and ends its link.
     for (const auto& connection : connections) {
@@ -579,6 +702,15 @@ void Stop() {
 }
 
 bool IsConnected() { return !Connections().empty(); }
+
+bool RememberedSteamPeer(PeerId peer) {
+    const DWORD now = GetTickCount();
+    std::lock_guard<std::mutex> guard(g_lock);
+    for (const auto& entry : g_steamPeerIds) {
+        if (entry.second.id == peer && now - entry.second.at < kPeerIdMemoryMs) return true;
+    }
+    return false;
+}
 
 bool ListenFailed() { return g_listenFailed; }
 

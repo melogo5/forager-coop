@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.ru.md">Русский</a>
+  English · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 ## Showcase
@@ -91,7 +91,10 @@ The host's world loads on the guest's side automatically; the guest's own saves 
 
 ## Known issues
 
-- The **Void** trial isn't supported in co-op yet.
+- The **Void** works in co-op: everyone plays the host's level, with one timer and the same islands. At the portal a
+  guest chooses to join the host's Void or stay in the world. A guest who joins while the host is already inside asks
+  to be brought into the current level. The rare Void chest, four-player runs and the guest's Steam leaderboard entry
+  are still untested with players.
 - Occasionally a guest loads a slightly different world (extra or missing trees); the mod corrects it within a few
   seconds.
 - If something breaks, the log is in the game folder: `coop_native_<number>.log`. Attach it to your bug report.
