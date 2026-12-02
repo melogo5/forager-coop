@@ -1,0 +1,41 @@
+# Continuous integration: every push and pull request builds the two things players install - native\build\version.dll
+# and the Steam Workshop package - on the same MSVC x86 toolset the release uses. It catches compile errors, missing
+# submodules and a broken build script before a tag. The release (CD) is release.yml: a v* tag publishes both.
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build version.dll
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\build.ps1 -Version "ci-${{ github.sha }}"
+
+      - name: Build Workshop package
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File mods\ForagerCoop\build.ps1 -Version "ci-${{ github.sha }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: version.dll
+          path: native/build/version.dll
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workshop
+          path: mods/ForagerCoop/build/ForagerCoop-Workshop-*.zip
+          if-no-files-found: error

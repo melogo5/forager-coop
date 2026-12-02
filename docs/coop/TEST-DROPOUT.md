@@ -1,0 +1,161 @@
+# Wi-Fi dropout test plan (two PCs)
+
+How to verify that a one- or two-second network dropout no longer ends a co-op session, and where the real
+boundary now sits. Written for the network changes in `native/src/net.cpp` and `native/src/session.cpp`; the code cannot be tested in
+CI, only on two real PCs in the game.
+
+## What the code does now
+
+| Timer | Value | Where | What it decides |
+|---|---|---|---|
+| Steam send retry | 100 × 50 ms = **5 s** | `net.cpp` `Write` | A refused P2P packet is retried this long before the link is given up |
+| Offline grace | ~**10 s** (`kOfflineGraceSteps` 600) | `session.cpp` | How long the guest keeps replicas, puppets, chest ids and stations while `IsConnected()` is false |
+| Guest give-up | ~**30 s** (`kGuestGiveUpSteps` 1800) | `session.cpp` | After this the guest goes back to the main menu |
+| Steam silence | **30 s** | `net.cpp` `CheckSteamLinks` | A Steam link with nothing heard this long is closed |
+| Steam greeting | **20 s** | `net.cpp` `kGreetMs` | A link that never greets is closed |
+| Steam grace | **30 s** | `net.cpp` `kSteamGraceMs` | No silence check on a brand-new link |
+| Keepalive ping | **1 s** | `net.cpp` `kPingEveryMs` | Pings down each Steam link; also marks the link as heard |
+| TCP connect timeout | **3 s** | `net.cpp` `kConnectMs` | A join gives up on an unreachable host and retries every 1 s |
+| Peer id memory | **30 s** | `net.cpp` `kPeerIdMemoryMs` | Host: a guest that dropped keeps its peer id for a reconnect |
+| Peer state hold | ~**10 s** | `session.cpp` `kPeerLeftGraceSteps` | Host: the peer's puppet, stations and chest keys wait for it |
+| LAN announce | 2 Hz | `session.cpp` | Not gameplay traffic |
+
+Gameplay traffic is TCP (`7790`) or Steam P2P. UDP (`7791`) is only the LAN announcement, so a packet loss test
+with `ping` or a UDP flood proves nothing about the session.
+
+Step counts are game steps: about 60 per second while the world runs. A menu, a pause or the skill tree stops the
+count — stay in the world for every timed case.
+
+## Setup
+
+1. Two PCs, two Steam accounts, both running Forager 4.1.9 with the same `version.dll` build.
+2. Host: **COOP → CREATE → +** for a **new Classic** world. Do not load the real save (the bottom entry of the
+   list in `SCENARIOS.md` is the user's own world).
+3. Guest: join through the Steam invite (**F2** on the host is optional — the lobby is enough) so the Steam P2P
+   path is the one under test. Run the LAN cases (D11, D12) separately over TCP.
+4. Put both players in the overworld next to each other. Place one chest with a known item and one station with a
+   craft in progress, so state loss is visible. Note what is in the chest.
+5. Note both log paths: `<game folder>\coop_native_<pid>.log`. Log lines carry `[t=12.345s]`, seconds since
+   process start — use it to measure the actual outage instead of trusting the stopwatch.
+6. Know how to kill the guest's network for an exact time: Windows **Settings → Network & Internet → Wi-Fi → off**,
+   airplane mode, or (elevated) `netsh interface set interface "Wi-Fi" admin=disable` /
+   `admin=enable`. Turning the adapter back on is the slow part — measure from "Wi-Fi off" to "Wi-Fi back", not
+   to the first log line.
+7. Do one control run (**D0**) with no toggle at all, so any reconnect line seen later is known to be caused by
+   the test and not by Steam warming up.
+
+## How to score a run
+
+PASS / PARTIAL / FAIL per case, using the logs and what both players see.
+
+**Expected on a short dropout (under the 5 s retry)** — the point of the change:
+
+- Guest log: **no** `net: Steam link to the host is gone - reconnecting`.
+- Host log: **no** `net: guest N connected through Steam` for a new peer id.
+- Neither side: `session: peer gone`.
+- Both games keep running; after the network returns, movement and world changes resume within about a second.
+- `steam: P2P session with <id> failed (error N)` **may** appear. Steam emits it on its own; it is informational
+  and is not a failure. Only the `reconnecting` / new-peer lines mean the link was torn down.
+
+**Expected on a longer dropout (5–10 s)**:
+
+- Guest: `net: Steam link to the host is gone - reconnecting`, then traffic resumes.
+- Host: `session: player N's link is gone - holding its state`, and then **no** `session: player N left`. When
+  the guest's frames arrive again, either the old link is reused (no `connected through Steam` line at all) or a
+  new link logs `net: guest N connected through Steam (<id>) - back after a dropout` with the **same N**.
+- A `connected through Steam` line **without** `- back after a dropout`, or a peer id different from the one the
+  guest had before the drop, is a FAIL: record both ids and the host lines around them.
+- Guest: still **no** `session: peer gone` (offline stayed under the 10 s grace).
+
+**Expected past the grace (over ~10 s)**:
+
+- `session: peer gone` on the guest, followed by a re-sync. The session continues; this is the old behaviour and
+  is acceptable for an outage this long.
+- Host: `session: player N left` once the hold is over. The guest comes back as a new peer and re-syncs.
+
+**Expected past the give-up (over ~30 s)**:
+
+- Guest: `session: the host is gone; back to the main menu`. Rejoining needs the lobby/invite again.
+
+**Always a FAIL**, whatever the duration: a menu on either PC, a frozen game after the network is back, a
+duplicate puppet, a second copy of a placed station or chest, or a GML error in the log.
+
+## Cases
+
+Run them in order; each one starts from a connected session with the network back and settled for 30 s.
+
+| # | Path | Who loses the network | Outage | What must happen |
+|---|---|---|---|---|
+| D0 | Steam | nobody | none | Control: no link lines, no `peer gone`, no new peer |
+| D1 | Steam | guest | 1 s | Nothing in the logs; no visible interruption |
+| D2 | Steam | guest | 2 s | The target case: no `reconnecting`, no new peer, no `peer gone` |
+| D3 | Steam | guest | 4 s | Still nothing — under the 5 s retry |
+| D4 | Steam | guest | 6 s | `reconnecting` on the guest; host holds the peer (`player N's link is gone`), no `player N left`, same id; **no** `peer gone` |
+| D5 | Steam | guest | 9 s | Same as D4, just under the 10 s grace; if `peer gone` or `player N left` appears here, a grace is too tight in practice |
+| D6 | Steam | guest | 12 s | `peer gone` expected; session continues, world re-syncs |
+| D7 | Steam | guest | 35 s | Guest returns to the menu with `the host is gone` |
+| D8 | Steam | host | 2 s | Guest sees no interruption; no `reconnecting` on the guest |
+| D9 | Steam | host | 6 s | Guest may reconnect; host keeps peer N (hold line, no `player N left`); guest stays in session |
+| D10 | Steam | guest | 5 × 2 s, 15 s apart | One continuous session through all five |
+| D11 | TCP/LAN | guest | 2 s | TCP usually survives: no `connection to peer 0 closed`; if it does close, record it — that is the router's reset, not the mod |
+| D12 | TCP/LAN | guest | 5 s | `net: connection to peer 0 closed`, then `net: connected to <ip>:7790` within ~1–2 s of the network returning; host logs `net: guest M connected from <ip>` and `net: guest M greeted` with a new peer id |
+
+### D13 — dropout during a transfer
+
+The riskiest case: the send queue is busy and a frame is mid-flight.
+
+1. Guest stands still in the overworld.
+2. Host buys an island (BUY LAND) **or** the group enters a Void level through the portal.
+3. 0.5 s after the host starts it, kill the guest's Wi-Fi for 2 s and bring it back.
+4. Watch for 15 s after the network returns.
+
+PASS: the purchase/level appears for both, the guest's game does not fall back to a menu, and no objects are
+duplicated or missing afterwards (compare with `tools/gametest/census-diff.ps1` if the harness is available).
+PARTIAL: the transfer has to be redone (e.g. the guest missed the island and only a rejoin fixes it) — record it.
+
+## In-game checklist after every case
+
+Check both screens, then answer yes/no:
+
+1. Both players move and see each other move.
+2. The other player exists once — no duplicate or frozen puppet.
+3. The chest still holds the item it held before; opening it works for both.
+4. The station still runs its craft, and the product goes to the player who started it.
+5. Enemies and critters still move; a hit on a rock is seen by both.
+6. Chat (`T`) reaches the other player.
+7. No visible freeze longer than about a second after the network returns.
+8. During the outage the guest shows `connection lost - reconnecting` at the top of the screen, and the notice is
+   gone once the link is back (after the grace it reads `- bringing the world back`).
+9. No new lines in either log after the recovery except the expected ones above.
+
+## What this plan is meant to find out
+
+These are open questions, not known answers:
+
+- Does the reconnecting guest really keep its puppet, stations and chest keys? The host now remembers the peer id
+  for 30 s and holds the peer's state for ~10 s, so a 6–9 s dropout should end with no `player N left` at all.
+  Watch for the hold expiring before the guest's frames arrive, and for the host's ~10 s hold and the guest's own
+  ~10 s grace (`peer gone`) expiring at nearly the same moment.
+- Which of the two reconnect shapes happens: the old Steam link survives (only the guest's sends failed) and the
+  session resumes with no `connected through Steam` line, or the host's link died too and the remembered id makes
+  the new link log `- back after a dropout`. Both should keep the same peer id; the logs should say which.
+- Is the 5 s send retry in practice enough for a 2 s Wi-Fi dropout, including the time the router takes to
+  reassociate the client?
+- Is the 10 s grace the right size — does `peer gone` ever appear for an outage shorter than 10 s?
+- Is host-side loss symmetric? The host has no `reconnecting` path: it waits for the guest, or its own link
+  fails and the guest's reconnect lands on a new peer.
+
+## Report template
+
+```
+Case: D__
+Path (Steam / TCP): ___
+Outage requested / actual (from [t=] stamps): ___ s / ___ s
+Guest log: reconnecting? ___  peer gone? ___
+Host log: new peer id? ___ (old id ___, new id ___)
+In-game: state kept? ___  duplication? ___  menu? ___
+Verdict: PASS / PARTIAL / FAIL — ___
+Notes: ___
+```
+
+Attach both `coop_native_<pid>.log` files to the report; a verdict without the logs is not reproducible.

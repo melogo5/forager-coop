@@ -1,6 +1,7 @@
 // Coop session: started from the Coop menu (or -coop launch options for testing).
 // Each side sends its player's position/sprite ~20 times a second; the other side shows it as a puppet.
 #include "session.h"
+#include "trade.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -25,6 +26,7 @@
 #include "net.h"
 #include "banks.h"
 #include "character.h"
+#include "chat.h"
 #include "chests.h"
 #include "clock.h"
 #include "coins.h"
@@ -66,7 +68,7 @@ namespace coop {
 
 namespace {
 
-constexpr uint32_t kProtocolVersion = 22;  // 22: bonk and friendly fire (114), dancing in the state; 21: the Void together (places, seed, level state: 112, 113); 20: world puzzles, ice bolts, signs (105, 108-111), gem sockets no longer shared; 19: the player's aim (mouse) in its state; 18: floor/road tiles, structure variants, everyone's familiars; 17: puzzle pieces by the host's
+constexpr uint32_t kProtocolVersion = 27;  // 27: a refused key chest returns the key (121), a guest joining a running Void asks in (122); 26: gifts from inventory; 25: stack attributes in trade offers; 24: console chat (119, 120); 23: two-party trades (115-118); 22: bonk and friendly fire (114), dancing in the state; 21: the Void together (places, seed, level state: 112, 113); 20: world puzzles, ice bolts, signs (105, 108-111), gem sockets no longer shared; 19: the player's aim (mouse) in its state; 18: floor/road tiles, structure variants, everyone's familiars; 17: puzzle pieces by the host's
                                            // id and spot; 16: item unlocks; 15: a guest greets first (net.cpp); 14: the
                                            // tool swing
 constexpr uint32_t kYYVarImageBlend = 0x01AD8768;  // decompiled/code/yyvar_map.tsv
@@ -82,7 +84,16 @@ constexpr double kRespawnInvulSteps = 120;  // ~2 s
 constexpr uint32_t kScriptToolSelected = 0x007047B0;  // ToolSelected(): the item in the player's hand
 constexpr uint32_t kScriptRestartGame = 0x004A5620;  // RestartGame(): what game over uses to reach the menu
 constexpr int kSlotGameMode = 0x527;  // global.gameMode: 0 classic, 1 single island, 2 speedrun, 3 hard
-constexpr unsigned kGuestGiveUpSteps = 300;          // ~5 s without the host: the guest goes back to the menu
+constexpr unsigned kGuestGiveUpSteps = 1800;         // ~30 s without the host: the guest goes back to the menu
+// ~10 s: a dropped link can come back, and a Wi-Fi dropout of a second or two must not cost the guest its
+// replicas, puppets and chest ids. The reset still comes if the link stays away, and the guest still goes to the
+// menu at kGuestGiveUpSteps.
+constexpr unsigned kOfflineGraceSteps = 600;
+// A Steam guest whose link went away may come back under the same peer id (net::RememberedSteamPeer): hold its
+// puppet, stations and chest keys this long first, so a dropout does not cost them. A guest that left on purpose
+// is not remembered by net.cpp, so the hold never applies to it.
+constexpr unsigned kPeerLeftGraceSteps = 600;
+std::map<net::PeerId, unsigned> g_peerMissingSince;  // host: when the link of a held peer went away
 constexpr uint32_t kScriptIsMenuOpen = 0x00835040;
 constexpr int kObjPlayer = yyc::obj::player;
 constexpr int kParMenu = 238;
@@ -124,6 +135,7 @@ struct PeerStateMsg {
 using session::Role;
 
 Role g_role = Role::kNone;
+bool g_tradeRecovery = false;
 bool g_playedWorld = false;  // this session has been in a world (back in the menu = the session is over)
 unsigned g_steps = 0;
 unsigned g_offlineSteps = 0;
@@ -136,12 +148,14 @@ unsigned g_byeSaveSteps = 0;                  // guest: its last save is being w
 unsigned g_farewellSteps = 0;                 // host: steps spent waiting for the guests' last saves
 std::vector<net::PeerId> g_farewellWaiting;   // host: guests whose last save has not come yet
 std::string g_notice;    // shown on the COOP screen when back in the menu
-bool g_wasConnected = false;
+bool g_hadPeer = false;       // a peer was linked at some point: a later silence may need a reset
+bool g_offlineWiped = false;  // the session state of the lost link was already reset
 bool g_inviteHinted = false;  // host: told about F2 in this world
 std::string g_myName;         // shown over our character on the other players' screens; set when a session starts
 std::vector<net::PeerId> g_peers;  // linked at the last step
 bool g_wasInWorld = true;
 int g_lastSharedRoom = -1;  // the room the session was last played in (-1: none yet)
+std::map<net::PeerId, uint32_t> g_versions;
 std::map<net::PeerId, PlayerStateMsg> g_remotes;  // the other players' last state, shown as puppets
 puppet::Swing g_swing{};  // the local player's swing to send next (KeepSwing)
 
@@ -337,6 +351,7 @@ constexpr uint8_t kHostOnlyTypes[] = {
     95,                  // stations: denied
     96,                  // traps: what a trap holds (a guest asks with 101)
     97, 99, 100,         // chests: moved, keys so far, reward
+    121,                 // chests: the host refused a key (the guest takes it back)
     102,                 // banks: what a bank holds (a guest asks with 103)
     105,                 // puzzles: /puzzlereset (the host's only: commands.h)
     106, 107,            // familiars: a guest's own, kept by the host; a player's own
@@ -401,8 +416,17 @@ void HandleMessages(yyc::CInstance* localPlayer) {
             }
             continue;
         }
+        // A chat frame can arrive between the independent chat tick and this drain.
+        if (message.type == chat::kSubmit || message.type == chat::kLine) {
+            chat::Handle(message, g_role == Role::kHost);
+            continue;
+        }
         if (IsStaleClaim(message) || FromGuestButHostOnly(message)) continue;
         if (g_role == Role::kHost && message.from != net::kHostPeer) Relay(message);
+        if (trade::Handle(message, localPlayer)) {
+            if (g_leaving) return;
+            continue;
+        }
         if (sync::Handle(message, localPlayer) || mobs::Handle(message, localPlayer) ||
             storage::Handle(message, localPlayer) || land::Handle(message, localPlayer) ||
             clock::Handle(message, localPlayer) ||
@@ -434,6 +458,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
             HelloMsg hello{};
             memcpy(&hello, message.payload.data(), sizeof(hello));
             Log("session: player %u has protocol %u (ours %u)", message.from, hello.version, OurProtocol());
+            g_versions[message.from] = hello.version;
             if (hello.version != OurProtocol()) WarnVersion(hello.version);
         } else if (message.type == kPlayerState && message.payload.size() == sizeof(PlayerStateMsg)) {
             PlayerStateMsg state{};
@@ -445,6 +470,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
             memcpy(&peer, message.payload.data(), sizeof(peer));
             g_remotes[peer.player] = peer.state;
         } else if (message.type == kPeerGone && message.payload.size() == 1 && g_role == Role::kGuest) {
+            trade::PeerLeft(message.payload[0]);
             g_remotes.erase(message.payload[0]);
             puppet::Destroy(localPlayer, message.payload[0]);
             familiars::OnPeerLeft(localPlayer, message.payload[0], false);
@@ -468,6 +494,7 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         return std::find(list.begin(), list.end(), peer) != list.end();
     };
     for (const net::PeerId peer : peers) {
+        g_peerMissingSince.erase(peer);  // linked again: nothing of its was taken away
         if (known(g_peers, peer)) continue;
         Log("session: player %u joined", peer);
         const HelloMsg hello{OurProtocol()};
@@ -477,9 +504,24 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
             storage::OnPeerJoined(peer);
         }
     }
+    std::vector<net::PeerId> present = peers;
     for (const net::PeerId peer : g_peers) {
         if (known(peers, peer)) continue;
+        // The link went away. A Steam guest that lost its network for a moment comes back as itself
+        // (net::RememberedSteamPeer): keep its puppet, stations and chest keys until the grace is over, or a
+        // dropout would cost them and the guest would return as a stranger.
+        if (net::RememberedSteamPeer(peer)) {
+            const auto [entry, first] = g_peerMissingSince.try_emplace(peer, g_steps);
+            if (first) Log("session: player %u's link is gone - holding its state", peer);
+            if (first || g_steps - entry->second < kPeerLeftGraceSteps) {
+                present.push_back(peer);
+                continue;
+            }
+        }
+        g_peerMissingSince.erase(peer);
         Log("session: player %u left", peer);
+        trade::PeerLeft(peer);
+        g_versions.erase(peer);
         g_remotes.erase(peer);
         puppet::Destroy(localPlayer, peer);
         familiars::OnPeerLeft(localPlayer, peer, g_role == Role::kHost);
@@ -490,7 +532,7 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         puzzles::OnPeerLeft();
         chests::OnPeerLeft(localPlayer, peer);
     }
-    g_peers = peers;
+    g_peers = present;
 }
 
 // Guests the host takes at once. Testing aid: COOP_DEBUG_MAX_GUESTS=<n> takes fewer (up to 3).
@@ -569,6 +611,7 @@ void RespawnIfDead(yyc::CInstance* localPlayer) {
     // A dungeon room has no starting island; nor has a Void level (where the game ends the run: in coop the others
     // play on, so the dead get up where the level began).
     const bool inDungeon = dungeons::RespawnPoint(localPlayer, &x, &y);
+    land::SafeSpawn(localPlayer, &x, &y);  // never in the sea or inside a solid; the nearest free tile otherwise
     yyc::SetBuiltinReal(localPlayer, yyc::va::YYVar_x, x);
     yyc::SetBuiltinReal(localPlayer, yyc::va::YYVar_y, y);
     Log("session: died - respawned %s with %.0f hp", inDungeon ? "at the dungeon's way in" : "on the starting island",
@@ -600,12 +643,11 @@ bool IsMenuAware(yyc::CInstance* self, int object) {
 
 yyc::RValue* __cdecl IsMenuOpenHook(yyc::CInstance* self, yyc::CInstance* other, yyc::RValue* result, int argc,
                                     yyc::RValue** args) {
-    if (g_role == Role::kNone || self == nullptr ||
-        IsMenuAware(self, static_cast<int>(yyc::GetBuiltinReal(self, yyc::va::YYVar_object_index)))) {
-        return g_origIsMenuOpen(self, other, result, argc, args);
-    }
+    if (g_role == Role::kNone || self == nullptr) return g_origIsMenuOpen(self, other, result, argc, args);
+    const bool menuAware = IsMenuAware(self, static_cast<int>(yyc::GetBuiltinReal(self, yyc::va::YYVar_object_index)));
+    if (menuAware && !trade::Open() && !voidzone::PromptOpen()) return g_origIsMenuOpen(self, other, result, argc, args);
     yyc::Free(result);
-    *result = yyc::Real(0);
+    *result = yyc::Real(menuAware ? 1 : 0);
     return result;
 }
 
@@ -685,6 +727,7 @@ void Tick(yyc::CInstance* localPlayer) {
     const bool connected = !peers.empty();
     if (g_role == Role::kHost && g_steps % kAnnounceEverySteps == 0) Announce(peers.size());
     TrackPeers(localPlayer, peers);
+    chat::Tick(localPlayer, connected);
     if (g_role == Role::kHost) {
         world::HostTick();
         familiars::HostTick(localPlayer);
@@ -694,29 +737,36 @@ void Tick(yyc::CInstance* localPlayer) {
         character::GuestTick(localPlayer);
         if (connected) familiars::GuestTick(localPlayer);
     }
-    if (!connected && g_wasConnected) {
-        Log("session: peer gone");
-        g_remotes.clear();
-        puppet::DestroyAll(localPlayer);
-        emotes::Reset();
-        sync::Reset();  // a guest coming back starts over: new replicas, new drops
-        storage::Reset();
-        stations::Reset();
-        fishing::Reset();
-        reconcile::Reset();
-    }
-    g_wasConnected = connected;
+    if (connected) g_hadPeer = true;
     puppet::SetEnemiesSeeAll(g_role == Role::kHost && connected);
     puppet::SetFamiliarsFollowHost(g_role == Role::kGuest && connected);
     ++g_steps;
     if (!connected) {
         HandleMessages(localPlayer);  // what arrived before the link went, e.g. the host saying goodbye
-        if (g_role == Role::kGuest && ++g_offlineSteps == kGuestGiveUpSteps) {
+        ++g_offlineSteps;
+        // A link can come back (a relay hiccup, a short alt-tab): keep the session state for a few seconds, so a
+        // reconnect does not start with every replica, station and chest forgotten. The state is reset once if the
+        // silence lasts, and the guest still goes to the menu at kGuestGiveUpSteps.
+        if (g_hadPeer && !g_offlineWiped && g_offlineSteps >= kOfflineGraceSteps) {
+            Log("session: peer gone");
+            g_offlineWiped = true;
+            g_remotes.clear();
+            puppet::DestroyAll(localPlayer);
+            emotes::Reset();
+            sync::Reset();  // a guest coming back starts over: new replicas, new drops
+            chests::Reset();  // ids are new after a rejoin: no key is waiting on a stale chest
+            storage::Reset();
+            stations::Reset();
+            fishing::Reset();
+            reconcile::Reset();
+        }
+        if (g_role == Role::kGuest && g_offlineSteps == kGuestGiveUpSteps) {
             GuestGoToMenu(localPlayer, "the host is gone");
         }
         return;
     }
     g_offlineSteps = 0;
+    g_offlineWiped = false;
 
     // Inside a building (museum, wizard tower, druid tree) the world room sleeps: nothing here is the shared
     // world, so nothing is synced; the peer's news waits in the inbox until we are back. (A census taken in
@@ -733,6 +783,7 @@ void Tick(yyc::CInstance* localPlayer) {
         if (g_lastSharedRoom != -1) {
             Log("session: the shared room is now %d - replicas and enemies start over", place);
             sync::ResetForNewPlace();
+            chests::Reset();  // chest ids of the old place mean nothing here (a key would wait forever)
             reconcile::Reset();
             puzzles::Reset();
             commands::Reset();
@@ -778,6 +829,7 @@ void Tick(yyc::CInstance* localPlayer) {
     fishing::Tick(localPlayer);
     skills::Tick(localPlayer, g_role == Role::kHost);
     HandleMessages(localPlayer);
+    if (g_leaving) return;
     KeepSwing(localPlayer);
     if (g_steps % kSendEverySteps == 0) {
         const PlayerStateMsg state = CaptureState(localPlayer);
@@ -877,6 +929,9 @@ void Leave() {
     net::SetReceiveHandler(nullptr);
     net::SetConnectHandler(nullptr);
     steam::LeaveLobby();
+    chat::Reset();
+    trade::Reset();
+    g_versions.clear();
     skilltab::Reset();
     puppet::HoldLocalPlayer(false);
     g_inviteHinted = false;
@@ -887,8 +942,10 @@ void Leave() {
     g_farewellSteps = 0;
     g_farewellWaiting.clear();
     g_offlineSteps = 0;
-    g_wasConnected = false;
+    g_hadPeer = false;
+    g_offlineWiped = false;
     g_peers.clear();
+    g_peerMissingSince.clear();
     g_remotes.clear();
     character::Reset();
     familiars::Reset();
@@ -930,8 +987,52 @@ std::string TakeNotice() {
     return notice;
 }
 
+std::vector<std::pair<uint8_t, std::string>> TradePartners() {
+    std::vector<std::pair<uint8_t, std::string>> peers;
+    if (!g_tradeRecovery || g_leaving || g_byeSaveSteps || OurProtocol() != kProtocolVersion) return peers;
+    for (const auto& [peer, state] : g_remotes) {
+        if (g_role == Role::kHost && (!character::Introduced(peer) || !IsLinked(peer))) continue;
+        const auto version = g_versions.find(g_role == Role::kHost ? peer : net::kHostPeer);
+        if (version == g_versions.end() || version->second != kProtocolVersion) continue;
+        peers.emplace_back(peer, std::string(state.name, strnlen(state.name, sizeof(state.name))));
+    }
+    return peers;
+}
+
+bool GameMenuOpen(yyc::CInstance* player) {
+    if (!g_origIsMenuOpen) return true;
+    yyc::RValue result{};
+    g_origIsMenuOpen(player, player, &result, 0, nullptr);
+    bool open = yyc::ToReal(result) != 0;
+    yyc::Free(&result);
+    return open;
+}
+
+void RejoinAfterTrade(yyc::CInstance* player) {
+    net::Stop();
+    GuestGoToMenu(player, "trade checkpoint is on the host; rejoin");
+}
+
 Role CurrentRole() { return g_role; }
 bool IsConnected() { return net::IsConnected(); }
+
+// The world's Draw GUI End: a guest whose link is down says so. Inside the grace the world keeps running, so
+// without this nothing looks wrong until the re-sync; after the grace the text says the world is coming back.
+void DrawNotice(yyc::CInstance* self) {
+    if (self == nullptr || g_role != Role::kGuest || g_leaving || net::IsConnected()) return;
+    if (g_offlineSteps < 45) return;  // a step or two of jitter is not news
+    gui::Begin(self);
+    const double width = gui::GuiWidth();
+    const double boxWidth = (std::min)(420.0, width - 40), boxHeight = 34, x = (width - boxWidth) / 2;
+    const gui::Rect box{x, 22, x + boxWidth, 22 + boxHeight};
+    const int shell = gui::Rgb(22, 32, 39), mint = gui::Rgb(133, 228, 184);
+    gui::Fill(box, shell, 0.85);
+    gui::Frame(box, mint, 0.9);
+    gui::Text(x + boxWidth / 2, 22 + boxHeight / 2,
+              g_offlineWiped ? "connection lost - bringing the world back" : "connection lost - reconnecting", 0.7,
+              mint, gui::kAlignCenter);
+    gui::End();
+}
 
 }  // namespace session
 
@@ -944,7 +1045,7 @@ bool SessionInstall() {
         return false;
     }
     if (!world::InstallHooks([] { return g_role == Role::kGuest; })) return false;
-    savefix::InstallHooks();  // a stopgap: never in the way of the rest
+    g_tradeRecovery = savefix::InstallHooks();  // trading needs its before-load recovery path
     if (!skilltab::InstallHooks([] { return g_role != Role::kNone; })) return false;
     interiors::InstallHooks([] { return g_role != Role::kNone; });  // work in progress: never in the way of the rest
     if (!fishing::InstallHooks([] { return g_role != Role::kNone; })) return false;

@@ -40,6 +40,12 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer);
 // Game thread, every step in the shared place: the host sends the level's state, a guest acts on it.
 void Tick(yyc::CInstance* localPlayer);
 
+// Guest: the portal's "join the host / stay in the world" choice. PromptInput runs in the local player's step and
+// consumes the step while the choice is up; Draw runs in the world's Draw GUI End.
+bool PromptOpen();
+bool PromptInput(yyc::CInstance* player);
+void Draw(yyc::CInstance* self);
+
 // Where the level at `place` put this player (its generation does, after the place has begun); false if unknown.
 bool StartPoint(int place, double* x, double* y);
 

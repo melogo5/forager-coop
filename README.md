@@ -7,13 +7,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/melogo5/forager-coop/releases/latest"><img src="https://img.shields.io/github/v/release/melogo5/forager-coop?include_prereleases&label=download" alt="Download"></a>
+  <a href="https://github.com/neotokyo1/forager-coop/releases/latest"><img src="https://img.shields.io/github/v/release/neotokyo1/forager-coop?include_prereleases&label=download" alt="Download"></a>
   <a href="https://discord.gg/BjsubWefm4"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  English · <a href="README.ru.md">Русский</a>
+  English · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 ## Showcase
@@ -27,6 +27,9 @@
 ## Features
 
 - **Up to 4 players** in one world: a host and up to three guests.
+- **Send items** — open the inventory and click **Item senden**, choose a stack and recipient, then drag the quantity slider. Both players confirm the gift.
+- **Co-op chat (T)** — type in the Forager console and press Enter to send to your group. Slash commands stay local. Install the chat companion below on every PC.
+- **Trade phone (F3)** — select a partner and offer a backpack stack in the overworld. Both players review and confirm the exchange. [Controls and trade tests](docs/coop/TRADE.md)
 - **Steam invites** — the host presses **F2** in the world and invites friends; no IP addresses or VPN needed.
   LAN, Hamachi and Radmin work too.
 - **A COOP button in the main menu** — create a world or join one from a list of servers on your network.
@@ -50,14 +53,15 @@
   On any other build the DLL does nothing.
 - Windows.
 - Only **Classic** worlds can be played in co-op.
-- Forager's own Mod API mods are not supported.
+- The included ForagerCoopChat companion uses the Mod API. Other Mod API mods are untested.
 
 ## Installation
 
-1. Download `version.dll` from the [latest release](https://github.com/melogo5/forager-coop/releases/latest).
+1. Download `version.dll` from the [latest release](https://github.com/neotokyo1/forager-coop/releases/latest).
 2. Put it in the game folder, next to `Forager.exe`
    (Steam → Forager → Manage → Browse local files).
-3. Every player has to do this.
+3. For chat, extract the release asset `ForagerCoopChat.zip` into `%LOCALAPPDATA%\Forager\mods\`. The resulting folder should contain `ForagerCoopChat\Main.gml` and `fmConfig.json`.
+4. In **MODDING**, enable **ForagerCoopChat** and select **COMPILE**. Use the same DLL and companion on each PC.
 
 A **COOP** button appears in the main menu. To uninstall, delete `version.dll` from the game folder.
 
@@ -87,7 +91,10 @@ The host's world loads on the guest's side automatically; the guest's own saves 
 
 ## Known issues
 
-- The **Void** trial isn't supported in co-op yet.
+- The **Void** works in co-op: everyone plays the host's level, with one timer and the same islands. At the portal a
+  guest chooses to join the host's Void or stay in the world. A guest who joins while the host is already inside asks
+  to be brought into the current level. The rare Void chest, four-player runs and the guest's Steam leaderboard entry
+  are still untested with players.
 - Occasionally a guest loads a slightly different world (extra or missing trees); the mod corrects it within a few
   seconds.
 - If something breaks, the log is in the game folder: `coop_native_<number>.log`. Attach it to your bug report.
