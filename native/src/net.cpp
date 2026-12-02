@@ -23,6 +23,11 @@ namespace coop::net {
 namespace {
 
 constexpr int kRetryMs = 1000;
+constexpr DWORD kConnectMs = 3000;  // a TCP join gives up on an unreachable host this soon and tries again
+// A Steam packet that Steam refuses (session setup, congestion, the peer's Wi-Fi away for a moment) is retried
+// for this long before the link is given up.
+constexpr int kSteamSendTries = 100;
+constexpr DWORD kSteamSendRetryMs = 50;
 constexpr size_t kMaxBody = 8 * 1024 * 1024;  // a whole late-game save fits; bigger means a broken peer
 constexpr size_t kHeaderSize = 4;              // u32 little-endian body size
 constexpr uint8_t kNetClose = 0;               // a frame of this type: the sender closes the link (Steam P2P has no
@@ -160,12 +165,15 @@ bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
     if (connection.steamId != 0) {
         for (size_t at = 0; at < frame.size(); at += kP2PChunk) {
             const size_t size = (std::min)(kP2PChunk, frame.size() - at);
-            // Steam can transiently refuse a packet (session setup, congestion, a full buffer). A single refusal
-            // used to end the link; retry for a second, then let the silence check decide.
+            // Steam can transiently refuse a packet (session setup, congestion, a full buffer), and a peer whose
+            // Wi-Fi dropped for a second or two refuses them all until it is back. One refusal used to end the
+            // link after a second of retries, and every such end is a reconnect: at the host a new peer id, a new
+            // puppet and forgotten drops. Wait a dropout out instead; only this link's writer waits, and the queue
+            // cap still drops a peer that never reads again.
             bool ok = false;
-            for (int attempt = 0; attempt < 20 && !ok; ++attempt) {
+            for (int attempt = 0; attempt < kSteamSendTries && !ok; ++attempt) {
                 ok = steam::SendP2P(connection.steamId, frame.data() + at, static_cast<uint32_t>(size));
-                if (!ok) Sleep(50);
+                if (!ok) Sleep(kSteamSendRetryMs);
             }
             if (!ok) return false;
         }
@@ -379,6 +387,33 @@ void HostThread(uint16_t port, unsigned generation) {
     Log("net: stopped hosting");
 }
 
+// connect() on a blocking socket waits ~20 s for a host that is not answering (a router reboot, the Wi-Fi gone
+// for a moment): the guest showed "connecting" long after the network was back. Non-blocking connect, a short
+// wait, then the join thread retries every kRetryMs as usual.
+bool ConnectWithTimeout(SOCKET s, const sockaddr* address, int addressLength, DWORD timeoutMs) {
+    u_long nonBlocking = 1;
+    if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0) return connect(s, address, addressLength) == 0;
+    const int started = connect(s, address, addressLength);
+    bool connected = started == 0;
+    if (!connected && WSAGetLastError() == WSAEWOULDBLOCK) {
+        fd_set writable, failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        FD_SET(s, &writable);
+        FD_SET(s, &failed);
+        timeval wait{static_cast<long>(timeoutMs / 1000), static_cast<long>(timeoutMs % 1000) * 1000};
+        const int ready = select(0, nullptr, &writable, &failed, &wait);
+        if (ready > 0 && FD_ISSET(s, &writable)) {
+            int error = 0, length = sizeof(error);
+            connected = getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 &&
+                        error == 0;
+        }
+    }
+    u_long blocking = 0;
+    ioctlsocket(s, FIONBIO, &blocking);
+    return connected;
+}
+
 void JoinThread(std::string host, uint16_t port, unsigned generation) {
     while (g_joinGeneration == generation) {
         addrinfo hints{};
@@ -389,7 +424,8 @@ void JoinThread(std::string host, uint16_t port, unsigned generation) {
         SOCKET s = INVALID_SOCKET;
         if (getaddrinfo(host.c_str(), service.c_str(), &hints, &result) == 0 && result != nullptr) {
             s = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-            if (s != INVALID_SOCKET && connect(s, result->ai_addr, static_cast<int>(result->ai_addrlen)) != 0) {
+            if (s != INVALID_SOCKET &&
+                !ConnectWithTimeout(s, result->ai_addr, static_cast<int>(result->ai_addrlen), kConnectMs)) {
                 closesocket(s);
                 s = INVALID_SOCKET;
             }

@@ -85,7 +85,10 @@ constexpr uint32_t kScriptToolSelected = 0x007047B0;  // ToolSelected(): the ite
 constexpr uint32_t kScriptRestartGame = 0x004A5620;  // RestartGame(): what game over uses to reach the menu
 constexpr int kSlotGameMode = 0x527;  // global.gameMode: 0 classic, 1 single island, 2 speedrun, 3 hard
 constexpr unsigned kGuestGiveUpSteps = 1800;         // ~30 s without the host: the guest goes back to the menu
-constexpr unsigned kOfflineGraceSteps = 180;         // ~3 s: a dropped link can come back; keep the session state until then
+// ~10 s: a dropped link can come back, and a Wi-Fi dropout of a second or two must not cost the guest its
+// replicas, puppets and chest ids. The reset still comes if the link stays away, and the guest still goes to the
+// menu at kGuestGiveUpSteps.
+constexpr unsigned kOfflineGraceSteps = 600;
 constexpr uint32_t kScriptIsMenuOpen = 0x00835040;
 constexpr int kObjPlayer = yyc::obj::player;
 constexpr int kParMenu = 238;
