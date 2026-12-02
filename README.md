@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.ru.md">Русский</a>
+  English · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 ## Showcase

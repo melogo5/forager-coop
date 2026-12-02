@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · Русский
+  <a href="README.md">English</a> · Русский · <a href="README.ar.md">العربية</a>
 </p>
 
 ## Видео
