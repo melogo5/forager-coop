@@ -124,7 +124,9 @@ Check both screens, then answer yes/no:
 5. Enemies and critters still move; a hit on a rock is seen by both.
 6. Chat (`T`) reaches the other player.
 7. No visible freeze longer than about a second after the network returns.
-8. No new lines in either log after the recovery except the expected ones above.
+8. During the outage the guest shows `connection lost - reconnecting` at the top of the screen, and the notice is
+   gone once the link is back (after the grace it reads `- bringing the world back`).
+9. No new lines in either log after the recovery except the expected ones above.
 
 ## What this plan is meant to find out
 

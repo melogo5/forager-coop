@@ -12,6 +12,7 @@
 #include "gui.h"
 #include "log.h"
 #include "puppet.h"
+#include "session.h"
 #include "skills.h"
 #include "voidzone.h"
 
@@ -300,6 +301,7 @@ void __cdecl WorldGuiEndHook(yyc::CInstance* self, yyc::CInstance* other) {
     if (control != nullptr) DrawOpenTree(control);
     trade::Draw(self);
     voidzone::Draw(self);
+    session::DrawNotice(self);
     g_origWorldGuiEnd(self, other);
 }
 

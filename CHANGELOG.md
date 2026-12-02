@@ -14,6 +14,9 @@ One line per change; group related fixes into one line.
   until the guest picks.
 - A guest whose connection drops for a few seconds comes back as the same player: the host keeps its puppet, its
   stations and its chest keys while it reconnects, instead of clearing them and taking the guest as a newcomer.
+- Quality of life: while a guest's link is down the screen says so ("connection lost - reconnecting"), so a short
+  dropout no longer looks like the game freezing; the notice clears itself when the link is back. Esc closes the
+  Void portal choice as "stay".
 - Key chests never eat a key: if the host cannot use it, the guest gets the key back and can try again.
 - Fewer disconnects: Steam links tolerate a longer silence and a slow greeting, a failed Steam packet is retried
   for a few seconds (so a second of lost Wi-Fi no longer tears the link down), and a guest reconnects to the host
