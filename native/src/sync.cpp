@@ -301,6 +301,9 @@ yyc::CInstance* FindAt(yyc::CInstance* self, int object, double x, double y) {
     if (id == kNoOne) return nullptr;
     yyc::CInstance* instance = yyc::FindInstance(id);
     if (instance == nullptr) return nullptr;
+    // instance_nearest also finds children of `object`; an echo is for exactly this object (a chest echo once
+    // resolved to a frozen chest and ran the wrong opening event - playtest 11's crash).
+    if (static_cast<int>(yyc::GetBuiltinReal(instance, yyc::va::YYVar_object_index)) != object) return nullptr;
     const double dx = yyc::GetBuiltinReal(instance, yyc::va::YYVar_x) - x;
     const double dy = yyc::GetBuiltinReal(instance, yyc::va::YYVar_y) - y;
     return std::sqrt(dx * dx + dy * dy) <= kMatchDistance ? instance : nullptr;
@@ -516,7 +519,19 @@ void __cdecl DestroyHook(yyc::CInstance* self, yyc::CInstance* other, int id, in
     }
     if (synced && targetId != 0 && yyc::FindInstance(targetId) == nullptr) puzzles::OnDestroyed(info.id, info.object);
     // An opened chest is gone for its opener only; an ice block melts at each player by itself.
-    if (!synced || chests::IsTreasureChest(info.object) || puzzles::MeltsAtEachSide(info.object)) return;
+    if (!synced || chests::IsTreasureChest(info.object) || puzzles::MeltsAtEachSide(info.object)) {
+        // A chest is not reported (each player opens its own), but its replica id must not linger: a later echo
+        // for the same chest could resolve to whatever new instance got that id, or to another chest at the spot.
+        if (chests::IsTreasureChest(info.object) && IsGuest() && targetId != 0) {
+            g_localDrops.erase(targetId);
+            const auto host = g_localToHost.find(targetId);
+            if (host != g_localToHost.end()) {
+                g_hostToLocal.erase(host->second);
+                g_localToHost.erase(host);
+            }
+        }
+        return;
+    }
 
     if (IsHost()) {
         // Created and gone within one step: the guest never heard of it.
@@ -994,7 +1009,8 @@ int Resolve(yyc::CInstance* self, int hostId, int object, double x, double y) {
         if (instance != nullptr && IsKind(self, instance, object)) return local;
     }
     yyc::CInstance* found = FindAt(self, object, x, y);
-    return found != nullptr ? static_cast<int>(yyc::GetBuiltinReal(found, yyc::va::YYVar_id)) : 0;
+    if (found == nullptr || static_cast<int>(yyc::GetBuiltinReal(found, yyc::va::YYVar_object_index)) != object) return 0;
+    return static_cast<int>(yyc::GetBuiltinReal(found, yyc::va::YYVar_id));
 }
 
 bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {

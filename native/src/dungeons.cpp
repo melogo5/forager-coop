@@ -59,6 +59,8 @@ std::vector<int> g_litHere;  // lanterns lit at the last look
 unsigned g_lanternSteps = 0;
 int g_following = -1;      // guest: the room the host told us to go to, allowed through once
 int g_guestRoom = kRoomGame;  // guest: the host's room as last told
+int g_guestRetries = 0;    // guest: how many times the last room change was retried
+constexpr int kMaxGuestRetries = 3;  // a reload re-creates the dungeon (and its chests): do not loop
 
 bool IsDungeon(int room) { return room >= kFirstDungeon && room <= kLastDungeon; }
 
@@ -272,6 +274,7 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer, bool* stop
         g_guestRoom = msg.room;
         g_lastGo = msg;
         g_waitSteps = 0;
+        g_guestRetries = 0;
         if (CurrentPlace(localPlayer) != msg.room) {
             if (!voidzone::GuestGo(localPlayer, msg.room)) {
                 g_following = msg.room;
@@ -290,13 +293,27 @@ void Tick(yyc::CInstance* localPlayer) {
 }
 
 void GuestTick(yyc::CInstance* localPlayer) {
-    if (CurrentPlace(localPlayer) == g_guestRoom || ++g_waitSteps < kRetrySteps) return;
+    if (CurrentPlace(localPlayer) == g_guestRoom) {
+        g_guestRetries = 0;
+        return;
+    }
+    if (++g_waitSteps < kRetrySteps) return;
     g_waitSteps = 0;
     if (yyc::CallReal(localPlayer, "instance_exists", {double(kObjTransition)}) != 0 ||
         yyc::CallReal(localPlayer, "instance_exists", {double(kObjZoneLoader)}) != 0) {
         return;
     }
-    Log("dungeons: still not in place %d - going again", g_guestRoom);
+    // Each retry reloads the dungeon and re-creates everything in it (playtest 11: ~230 chests in 100 s, then a
+    // crash). Three failed tries mean the room cannot be reached; stay in the world rather than reload for ever.
+    if (g_guestRetries >= kMaxGuestRetries) {
+        if (g_guestRetries == kMaxGuestRetries) {
+            g_guestRetries = kMaxGuestRetries + 1;
+            Log("dungeons: place %d still not reached after %d tries - staying put", g_guestRoom, kMaxGuestRetries);
+        }
+        return;
+    }
+    ++g_guestRetries;
+    Log("dungeons: still not in place %d - going again (%d/%d)", g_guestRoom, g_guestRetries, kMaxGuestRetries);
     if (voidzone::GuestGo(localPlayer, g_guestRoom)) return;
     g_following = g_guestRoom;
     Go(localPlayer, g_lastGo.room == g_guestRoom ? g_lastGo : RoomMsg{g_guestRoom, 0, 0, 0});
@@ -326,6 +343,7 @@ void DebugTick(yyc::CInstance* localPlayer, bool isHost) {
 }
 
 void OnRoomEntered(yyc::CInstance* localPlayer, int room) {
+    g_guestRetries = 0;
     g_litHere.clear();  // what this room starts with is the same for everyone: lanterns lit from here on are news
     const int count = static_cast<int>(yyc::CallReal(localPlayer, "instance_number", {double(kObjDungeonLantern)}));
     for (int i = 0; i < count; ++i) {
@@ -353,6 +371,7 @@ void Reset() {
     g_following = -1;
     g_waitSteps = 0;
     g_guestRoom = kRoomGame;
+    g_guestRetries = 0;
 }
 
 }  // namespace coop::dungeons

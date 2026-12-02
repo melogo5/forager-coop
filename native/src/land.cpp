@@ -335,6 +335,44 @@ bool IsWater(yyc::CInstance* self, double x, double y) {
     return water;
 }
 
+bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
+    constexpr double kGrid = 16;  // rmGame's tile grid (kMapStep in this file)
+    constexpr int kMaxRing = 8;   // up to 128 px away: still the same island in practice
+    const auto free = [self](double px, double py) {
+        if (IsWater(self, px, py)) return false;
+        yyc::RValue values[2] = {yyc::Real(px), yyc::Real(py)};
+        yyc::RValue* args[2] = {&values[0], &values[1]};
+        yyc::RValue result{};
+        const bool called = yyc::CallBuiltin("place_free", self, 2, args, &result);
+        const bool ok = !called || yyc::ToReal(result) != 0;  // a game without place_free still gets water checks
+        yyc::Free(&result);
+        return ok;
+    };
+    const double originalX = *x, originalY = *y;
+    if (free(originalX, originalY)) return true;
+    const auto snap = [](double value) { return kGrid / 2 + kGrid * std::floor((value - kGrid / 2) / kGrid + 0.5); };
+    const double centreX = snap(originalX), centreY = snap(originalY);
+    for (int ring = 1; ring <= kMaxRing; ++ring) {
+        for (int dy = -ring; dy <= ring; ++dy) {
+            for (int dx = -ring; dx <= ring; ++dx) {
+                if ((std::max)(std::abs(dx), std::abs(dy)) != ring) continue;  // the ring's edge only
+                const double px = centreX + dx * kGrid, py = centreY + dy * kGrid;
+                if (!free(px, py)) continue;
+                *x = px;
+                *y = py;
+                Log("land: spawn at (%.0f, %.0f) is blocked - using the nearest free cell (%.0f, %.0f)", originalX,
+                    originalY, px, py);
+                return true;
+            }
+        }
+    }
+    *x = originalX;
+    *y = originalY;
+    Log("land: no free cell near the spawn (%.0f, %.0f) - staying there (the ground can be broken)", originalX,
+        originalY);
+    return false;
+}
+
 // PlaceLandfill shakes the screen (with (WorldControl) shake = ...) for the player who fills: the other players'
 // screens shook as well when they repeated it. Their camera keeps the shake it had.
 class KeepScreenStill {

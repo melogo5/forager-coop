@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 
@@ -20,6 +21,9 @@ namespace {
 
 constexpr uint8_t kVoidSeed = 112;   // host -> guests: SeedMsg, the seed of the level the host is about to enter
 constexpr uint8_t kVoidState = 113;  // host -> guests: StateMsg, the level's timer and whether it is complete
+// Guest -> host: "you are in the Void and I am not - let me into the level you are on" (a guest that joined after
+// the run started never saw the seed or the "everyone to place 1000+N"). Sent again until the guest is in.
+constexpr uint8_t kVoidJoin = 122;
 
 // decompiled/code/index.tsv and the decompiled events' headers.
 constexpr uint32_t kScriptVoidLoad = 0x0073D4F0;    // gameModifier + 1 (0 first, from the world), ZoneGoTo(1)
@@ -34,6 +38,7 @@ constexpr int kSlotGameModifier = 0x528, kSlotKillVoidPortals = 0x5E6;  // globa
 // zone's load first, a step or more), its Step_0 does nothing meanwhile.
 constexpr int kSlotInit = 0x596, kSlotLevelIsComplete = 0x604, kSlotTimerCurrent = 0x888, kSlotPortalPosition = 0x707;
 constexpr unsigned kStateEverySteps = 30;
+constexpr unsigned kJoinAskEverySteps = 300;  // a guest that is not in the Void asks again this often
 constexpr double kLeaderboardDepth = -10000;
 
 #pragma pack(push, 1)
@@ -61,6 +66,7 @@ StateMsg g_state{-1, 0, 0, 0, 0};  // guest: the host's level as last told (time
 int g_inVoidLoad = 0;             // inside VoidLoad (its ZoneGoTo(1) is not a way out)
 bool g_going = false;             // guest: a move the host ordered (let through the hooks)
 bool g_leaderboardUp = false;     // guest: the leaderboard of the current level is shown
+int g_joinAsks = 0;               // guest: how many times we asked to be brought into the host's level
 StateMsg g_lastSent{-1, 0, -1, 0, 0};  // host
 unsigned g_steps = 0;
 int g_generated = 0;   // the level just generated (its start is taken at the next Tick), 0 if none
@@ -337,12 +343,32 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
         }
         return true;
     }
+    if (message.type == kVoidJoin) {
+        const int control = IsHost() ? VoidControl(localPlayer) : 0;
+        if (IsHost() && InVoid(localPlayer) && !OnTheWay(localPlayer) && control != 0 &&
+            VarReal(control, kSlotInit) == 0) {
+            const int level = Level();
+            if (level > 0) {
+                const auto seed = g_seeds.find(level);
+                if (seed != g_seeds.end()) {
+                    const SeedMsg out{level, seed->second};
+                    net::Send(kVoidSeed, &out, sizeof(out));
+                }
+                dungeons::HostAnnounce(localPlayer, kPlaceVoid + level);
+                Log("void: guest %u joined while level %d is on - bringing it in", message.from, level);
+            }
+        }
+        return true;
+    }
     if (message.type == kVoidState) {
         StateMsg msg{};
         if (message.payload.size() == sizeof(msg) && IsGuest()) {
             memcpy(&msg, message.payload.data(), sizeof(msg));
             if (std::isfinite(msg.timer) && std::isfinite(msg.portalX) && std::isfinite(msg.portalY) && msg.level > 0) {
-                if (msg.level != g_state.level) g_leaderboardUp = false;
+                if (msg.level != g_state.level) {
+                    g_leaderboardUp = false;
+                    g_joinAsks = 0;
+                }
                 g_state = msg;
             }
         }
@@ -354,11 +380,30 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
 
 void Tick(yyc::CInstance* localPlayer) {
     ++g_steps;
+    // A guest that joined after the run started is in the world while the host is in the Void: it has the host's
+    // state but never saw the seed or the "everyone to place 1000+N". Ask to be brought in, until it is.
+    if (!Off() && IsGuest() && !InVoid(localPlayer) && g_state.level > 0 && g_joinAsks < 12 &&
+        g_steps % kJoinAskEverySteps == 0) {
+        ++g_joinAsks;
+        net::Send(kVoidJoin, nullptr, 0);
+        Log("void: the host is at level %d - asking to be brought in (%d)", g_state.level, g_joinAsks);
+    }
     if (Off() || !InVoid(localPlayer)) return;
     if (g_generated != 0) {
         g_startPlace = kPlaceVoid + g_generated;
-        g_startX = yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_x);
-        g_startY = yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_y);
+        double x = yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_x);
+        double y = yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_y);
+        // The generation's start is the level's spawn point, but a level can put it in the sea or in a solid: the
+        // nearest free tile (and the start for later deaths) is used instead.
+        land::SafeSpawn(localPlayer, &x, &y);
+        if (x != yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_x) ||
+            y != yyc::GetBuiltinReal(localPlayer, yyc::va::YYVar_y)) {
+            yyc::SetBuiltinReal(localPlayer, yyc::va::YYVar_x, x);
+            yyc::SetBuiltinReal(localPlayer, yyc::va::YYVar_y, y);
+            Log("void: level %d's start was blocked - moved to (%.0f, %.0f)", g_generated, x, y);
+        }
+        g_startX = x;
+        g_startY = y;
         g_generated = 0;
     }
     if (IsHost()) HostTick(localPlayer);
@@ -381,6 +426,7 @@ void Reset() {
     g_inVoidLoad = 0;
     g_going = false;
     g_leaderboardUp = false;
+    g_joinAsks = 0;
 }
 
 }  // namespace coop::voidzone
