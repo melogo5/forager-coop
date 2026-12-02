@@ -6,7 +6,7 @@ GitHub release, and the same text goes into the Steam Workshop changenote (see `
 Write it for players: what they can do now and what works that did not, not which commits or PRs did it.
 One line per change; group related fixes into one line.
 
-## Unreleased
+## v0.0.1
 
 - The Void together: a guest who joins while the host is already inside is brought into the current level, and a
   level start that lands in water or in a solid is moved to the nearest free tile (and is used for respawns too).
