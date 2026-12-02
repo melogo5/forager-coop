@@ -103,4 +103,5 @@
 Запуск хоста и гостя — `tools/gametest/coopflow.ps1`, ещё гостей — `tools/gametest/joinguest.ps1`, вчетвером —
 `tools/gametest/four.ps1`; проверенные клики по меню —
 [tools/gametest/SCENARIOS.md](../../tools/gametest/SCENARIOS.md); сравнение миров —
-`tools/gametest/census-diff.ps1`.
+`tools/gametest/census-diff.ps1`. Обрывы Wi-Fi на 1–2 с вдвоём (таймауты, логи, границы) — план
+[TEST-DROPOUT.md](TEST-DROPOUT.md).
