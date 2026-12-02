@@ -341,16 +341,17 @@ bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
     const auto free = [self](double px, double py) {
         if (IsWater(self, px, py)) return false;
         yyc::RValue values[2] = {yyc::Real(px), yyc::Real(py)};
-        yyc::RValue* args[2] = {&values[0], &values[1]};
         yyc::RValue result{};
-        const bool called = yyc::CallBuiltin("place_free", self, 2, args, &result);
+        const bool called = yyc::CallBuiltin("place_free", self, 2, values, &result);
         const bool ok = !called || yyc::ToReal(result) != 0;  // a game without place_free still gets water checks
         yyc::Free(&result);
         return ok;
     };
     const double originalX = *x, originalY = *y;
     if (free(originalX, originalY)) return true;
-    const auto snap = [](double value) { return kGrid / 2 + kGrid * std::floor((value - kGrid / 2) / kGrid + 0.5); };
+    const auto snap = [kGrid](double value) {
+        return kGrid / 2 + kGrid * std::floor((value - kGrid / 2) / kGrid + 0.5);
+    };
     const double centreX = snap(originalX), centreY = snap(originalY);
     for (int ring = 1; ring <= kMaxRing; ++ring) {
         for (int dy = -ring; dy <= ring; ++dy) {
