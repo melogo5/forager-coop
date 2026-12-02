@@ -1016,6 +1016,24 @@ void RejoinAfterTrade(yyc::CInstance* player) {
 Role CurrentRole() { return g_role; }
 bool IsConnected() { return net::IsConnected(); }
 
+// The world's Draw GUI End: a guest whose link is down says so. Inside the grace the world keeps running, so
+// without this nothing looks wrong until the re-sync; after the grace the text says the world is coming back.
+void DrawNotice(yyc::CInstance* self) {
+    if (self == nullptr || g_role != Role::kGuest || g_leaving || net::IsConnected()) return;
+    if (g_offlineSteps < 45) return;  // a step or two of jitter is not news
+    gui::Begin(self);
+    const double width = gui::GuiWidth();
+    const double boxWidth = (std::min)(420.0, width - 40), boxHeight = 34, x = (width - boxWidth) / 2;
+    const gui::Rect box{x, 22, x + boxWidth, 22 + boxHeight};
+    const int shell = gui::Rgb(22, 32, 39), mint = gui::Rgb(133, 228, 184);
+    gui::Fill(box, shell, 0.85);
+    gui::Frame(box, mint, 0.9);
+    gui::Text(x + boxWidth / 2, 22 + boxHeight / 2,
+              g_offlineWiped ? "connection lost - bringing the world back" : "connection lost - reconnecting", 0.7,
+              mint, gui::kAlignCenter);
+    gui::End();
+}
+
 }  // namespace session
 
 bool SessionInstall() {

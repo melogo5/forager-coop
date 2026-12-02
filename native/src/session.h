@@ -41,6 +41,8 @@ bool GameMenuOpen(yyc::CInstance* player);
 void RejoinAfterTrade(yyc::CInstance* player);
 Role CurrentRole();
 bool IsConnected();
+// The world's Draw GUI End: a guest whose link is down says so, so a reconnect does not look like a freeze.
+void DrawNotice(yyc::CInstance* self);
 
 }  // namespace session
 

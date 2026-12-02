@@ -353,7 +353,8 @@ bool PromptInput(yyc::CInstance* player) {
     const bool clicked = gui::MousePressed();
     const bool join =
         (clicked && layout.join.Contains(mx, my)) || gui::KeyPressed(VK_RETURN) || gui::KeyPressed(kKeyJoin);
-    const bool stay = (clicked && layout.stay.Contains(mx, my)) || gui::KeyPressed(kKeyStay);
+    const bool stay =
+        (clicked && layout.stay.Contains(mx, my)) || gui::KeyPressed(kKeyStay) || gui::KeyPressed(VK_ESCAPE);
     if (join) {
         JoinPrompt(player);
         return true;
@@ -387,7 +388,7 @@ void Draw(yyc::CInstance* self) {
         gui::Fill(button, hover ? mint : surface);
         gui::Frame(button, mint);
         gui::Text((button.x1 + button.x2) / 2, (button.y1 + button.y2) / 2,
-                  i == 0 ? "join the void (y)" : "stay here (n)", 0.85, hover ? shell : gui::kWhite,
+                  i == 0 ? "join the void (y)" : "stay here (n/esc)", 0.85, hover ? shell : gui::kWhite,
                   gui::kAlignCenter);
     }
     gui::End();
