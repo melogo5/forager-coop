@@ -166,6 +166,8 @@ bool Enqueue(Connection& connection, const FramePtr& frame) {
             Log("net: peer %u does not take what we send (%zu bytes waiting) - dropping it", connection.id,
                 connection.queued);
             connection.closing = connection.abandon = true;
+            DWORD unset = 0;
+            connection.closeAt.compare_exchange_strong(unset, GetTickCount());
         } else {
             connection.queue.push_back(frame);
             connection.queued += frame->size();
