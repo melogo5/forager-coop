@@ -181,6 +181,17 @@ bool ReserveScratch() {
         HANDLE lock = CreateFileW(marker.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                   created ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (lock == INVALID_HANDLE_VALUE) continue;
+        // The marker proves this is a directory owned by the trade scratch allocator. Once its
+        // exclusive lock is held, anything left inside is from a completed or crashed session.
+        // Reclaim it before reuse; never touch unmarked saveData directories.
+        for (fs::directory_iterator it(candidate, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path() == marker) continue;
+            fs::remove_all(it->path(), ec);
+        }
+        if (ec) {
+            CloseHandle(lock);
+            continue;
+        }
         scratchLock = lock;
         scratchNumber = number;
         return true;
