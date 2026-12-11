@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 namespace {
 
 enum MessageType : uint8_t {
-    kGuestHello = 30,     // guest -> host: name
+    kGuestHello = 30,     // guest -> host: process nonce, needs-character flag, and name
     kCharacter = 31,      // host -> guest: u8 hasData, stored Data.cin
     kCharacterSave = 32,  // guest -> host: the guest's Data.cin
     kGearState = 33,      // guest -> host: the guest's owned gear, a float per category (gearCurrent)
