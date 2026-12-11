@@ -495,16 +495,18 @@ bool BeforeLoad() {
     return true;
 }
 bool AcceptCharacterSave(Peer peer) {
+    // Installing a committed journal also materializes its peer save fences. Do this before deciding whether
+    // the incoming upload is safe; otherwise an upload arriving in the commit-to-fence window could overwrite it.
+    if (!Recover()) return false;
     uint32_t persistedFence = 0, receipt = 0;
     const auto memory = saveFence.find(peer);
     const bool memoryFence = memory != saveFence.end();
     const bool diskFence = ReadTransaction(FencePath(peer), &persistedFence);
     const bool hasReceipt = ReadTransaction(ReceiptPath(peer), &receipt);
-    // A receipt supersedes only the exact matching fence if fence-file cleanup was interrupted.
     const bool receiptMatchesMemory = memoryFence && hasReceipt && receipt == memory->second;
     const bool receiptMatchesDisk = diskFence && hasReceipt && receipt == persistedFence;
     if ((memoryFence || diskFence) && !(receiptMatchesMemory || receiptMatchesDisk)) return false;
-    return Recover();
+    return true;
 }
 void PeerJoined(Peer peer) {
     uint32_t decisionId = 0;
