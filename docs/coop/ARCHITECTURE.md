@@ -1,79 +1,45 @@
-# Forager Coop — архитектура v1
+# Forager Co-op architecture
 
-Как реализуем [SPEC.md](SPEC.md) поверх игры.
-Всё, что помечено «проверено», наблюдалось в игре трассировщиком (`native/src/trace.cpp`).
+This document describes the current implementation of SPEC.md. Observations marked as verified were confirmed with the game tracer or in-game test harness; a source-level explanation is not the same as live multiplayer certification.
 
-## Модель: свой игрок локально, мир на хосте
+## Authority and player model
 
-- На каждой машине `objPlayer` — **свой** игрок, он же `PlayerFind(0)`. Ввод, инвентарь, монеты, XP, снаряжение,
-  интерфейс и меню остаются нетронутыми и уже раздельные.
-- **Хост** — единственный источник правды о мире: ресурсы, мобы, дроп, постройки, сундуки, время, острова.
-- **Гость** не симулирует мир: у него копии объектов хоста, которые двигает сеть. Свой спавн и ИИ у гостя выключены.
-- Напарник на каждой машине — **марионетка**: экземпляр `objPlayer`, у которого перехвачены события
-  (Step, Step_1/2, Mouse, Alarm и т.п. не выполняются; Draw — да, в контексте марионетки). Так как `objPlayer`
-  наследует `parAlly`, враги выбирают его целью сами (`instance_nearest(x, y, parAlly)` в `parPathfind/Step_0`).
+Each machine has its own real objPlayer. The player keeps local input, inventory, equipment, user interface, and character state. The host is authoritative for shared world state: resources, enemies, drops, buildings, chests, time, islands, progression, and shared world objects.
 
-## Контекст актёра (`PlayerFind`)
+Guests do not independently simulate the shared world. They receive host-owned objects and apply network updates. Other players are represented locally by puppets: objPlayer instances whose gameplay events are suppressed while drawing and presentation remain active. Puppets inherit the game's ally behavior, so enemy targeting can treat them as players.
 
-`PlayerFind` всегда вызывается с n = 0 (проверено, ~350 раз за кадр). Хук возвращает **текущего актёра**:
-по умолчанию локального игрока, но когда хост исполняет действие гостя — марионетку гостя. Тогда весь код игры,
-который читает «игрока» (урон инструмента, навыки, баффы, снаряжение), берёт данные гостя — их зеркалим
-на марионетку.
+## Acting as a guest on the host
 
-Выходы, адресованные игроку, при актёре = марионетка не применяются на хосте, а отправляются гостю:
-`GainXp`, `GainItem`/`RemoveItem`, монеты, `DmgPlayer`, `EnergyDmg`, тосты и звуки.
+The PlayerFind(0) hook returns the current actor. Ordinarily this is the host's local player. While the host performs an action requested by a guest, it returns that guest's puppet. Player properties read by game code—such as tool damage, skills, buffs, and equipment—are mirrored onto the acting puppet.
 
-## Действия гостя
+Results that belong to the acting guest are routed back to that guest rather than applied to the host: XP, item gain/removal, coins, damage, energy damage, notifications, and sounds.
 
-| Действие | Как устроено в игре (проверено) | Что делает хост |
-|---|---|---|
-| Удар инструментом | `objPlayer_Step_0 → UseItem → ScriptCall → UsePickaxe`, внутри `with (цель) { killedByPlayer = room_speed; event_user(0) }` | Гость шлёт `hit(instanceId)`. Хост с актёром = марионетка вызывает `Perform_Event(цель, марионетка, ev_other, 10)` (`event_user(0)` = `FUN_016F2D00` → `FUN_017DA800(self, other, 7, 10+n)`) |
-| Уничтожение объекта | В `Step` объекта при `hp <= 0` → `Destroy_0` → `GainXp`, `DropItem` (`parHerb_Destroy_0`) | Хост помнит, кто бил последним; при уничтожении ставит актёром этого игрока, и XP уходит ему |
-| Подбор дропа | `parResource/Other_10` → `GainItem` к `PlayerFind(0)` | Хост решает, кто ближе; актёр = он |
-| Урон гостю | Коллизия снаряда/моба с `objPlayer` → `DmgPlayer` по `PlayerFind(0)` | Считает гость по своим копиям врагов; на хосте коллизии с марионеткой гасим |
-| Постройка, сундук, покупка острова | — (этап 4) | Запрос хосту, хост выполняет с актёром = марионетка |
+The host attributes drops and XP to the player responsible for the final hit. A guest's earned drops are sent only to that guest.
 
-## Меню и «пауза»
+## World actions
 
-Глобальной паузы нет (проверено: при открытом меню `objPlayer` продолжает шагать). Около 30 объектов сами
-проверяют `IsMenuOpen` (есть `parMenu`, `uiInventory`, `uiCrafting`, `uiBuild`, `luiManager`) и замирают.
-В коопе хук `IsMenuOpen` возвращает реальное значение только для своего игрока и UI, для объектов мира — `false`.
+Guest actions that mutate shared state are requests to the host. The host validates and applies them under the guest's actor context, then distributes the resulting shared state. This covers tool hits, construction, land purchases, storage, stations, quests, museum progress, puzzles, chests, and dungeon interactions.
 
-## Culling
+For shared stations and chests, the host arbitrates ownership. A second player is refused if another participant already owns the interaction. Guest-owned station and storage state is released when that guest leaves.
 
-`WorldControl/Step_1` вызывает `CullObject` (деактивирует объекты вне `global.camera*`, кроме `antiCull`/`tempActive`)
-и `ProcessCulls` (возвращает тех, кто снова в рамке). На хосте:
-- `CullObject`: не вызывать оригинал, если объект в рамке вокруг гостя;
-- `ProcessCulls`: после оригинала подставить в `global.camera*` рамку гостя, вызвать ещё раз и вернуть значения.
+## Menus and world simulation
 
-## Смерть
+Forager does not have a single global pause: the local player continues stepping while menus are open, but many world objects independently check menu state. The co-op hooks preserve the local player's actual menu state while preventing the host's UI from pausing shared world simulation for everyone.
 
-`objPlayer/Step_1` при `hp <= 0` вызывает `SaveGame` и создаёт `objGameOver`. В коопе перехватываем:
-без сохранения и game over — телепорт на стартовый остров, полное здоровье.
+## Culling and remote views
 
-## Зоны
+The game deactivates objects outside its camera. On the host, an object must remain active if it falls within the camera-sized area around any guest as well as the host. The culling hooks account for each participant's view instead of using one huge rectangle between distant players. World reconciliation is also scoped to individual guests.
 
-`global.zoneCurrent` + `LoadZone` — одна зона на игру. Переход выполняет только хост; гостю уходит команда,
-оба переносятся вместе. Кроме основного мира — только Void (зона 1): каждый его уровень — отдельное «место»
-синхронизации, как комната подземелья ([VOID.md](VOID.md)).
+## Rooms, dungeons, and the Void
 
-## Несколько гостей (до трёх)
+The host controls room and place transitions. A shared place identifies the overworld, a dungeon room, or a particular Void level. Guests follow the host's destination and receive the current place again after reconnecting. The Void uses the host's seed, level, timer, completion state, and portal position.
 
-Звезда через хост ([MULTIPLAYER.md](MULTIPLAYER.md)): гости соединены только с хостом. У каждого сообщения есть
-отправитель (`net::PeerId`: 0 — хост, у гостей — номер соединения, не переиспользуется). На каждого другого игрока —
-своя марионетка; хост пересылает позиции гостей остальным и всё, что гость сообщает об общем мире (хранилища,
-засыпка воды, квесты, музей, разблокировки, станки, сундуки-сокровища). Занятость сундуков и станков решает хост:
-опоздавшему — отказ. Дроп, заработанный гостем, уходит только ему. Culling у хоста — по камере хоста и рамке
-вокруг каждого гостя.
+## Networking and persistence
 
-## Сеть
+The network uses TCP for direct/LAN connections and Steam P2P for Steam sessions. Receive work runs off the game thread; messages are applied on the game thread during the world update. Guests connect to the host in a star topology; they do not connect directly to one another. The host relays guest state and shared-world messages where needed.
 
-TCP поверх Hamachi, сокеты в DLL (WinSock), отдельный поток приёма, применение сообщений — в начале шага
-`WorldControl` в игровом потоке. Объекты мира идентифицируются id экземпляра на хосте; у гостя — таблица
-`hostId → локальный экземпляр`. Персонаж гостя хранится у хоста рядом с сейвом (`coop_guest_<имя>.json`).
+A host-side peer ID identifies each guest within a session. Guest character files are stored separately under the guest's reserved name. Reconnect handling retains peer identity and logical participant state for a limited window, then repeats the character, world, room, and pending transaction handshakes for a returning process.
 
-## Открытые вопросы
+## Important implementation boundary
 
-- Как `objPlayer_Step_0` определяет цель удара (`GetSelectionData`) — нужно, чтобы гость указал её по id хоста.
-- Постройки, сундуки, крафт на станциях, дроиды (`global.droids`) — разобрать по той же схеме.
-- Какие переменные игрока читает код мира — их нужно зеркалить на марионетку.
+The host is authoritative for the shared world, not for each player's private inventory. Any change to this boundary must preserve guest ownership, prevent stale saves from replacing newer committed state, and remain idempotent under retransmission.
