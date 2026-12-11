@@ -69,6 +69,8 @@ struct Connection {
     uint64_t steamId = 0;            // a Steam link (then no socket)
     PeerId id = kHostPeer;
     std::atomic<bool> greeted{false};  // host: the guest's greeting came (always true on a guest)
+    std::atomic<bool> active{false};   // a frame has arrived from the peer; a pending reconnect is not live
+    std::atomic<DWORD> closeAt{0};     // first close request, used to bound transient TCP send retries
     std::atomic<bool> dropped{false};  // Stop() let go of it: whatever still arrives is not queued
     std::atomic<bool> saidBye{false};  // Steam: the peer sent kNetClose - a goodbye, not a dropout
     std::vector<uint8_t> pending;      // Steam: bytes of a frame still coming (Steam receive thread only)
@@ -146,6 +148,8 @@ void Close(Connection& connection, bool now) {
     {
         std::lock_guard<std::mutex> guard(connection.queueLock);
         connection.closing = true;
+        DWORD unset = 0;
+        connection.closeAt.compare_exchange_strong(unset, GetTickCount());
         connection.abandon = connection.abandon || now;
     }
     connection.wake.notify_all();
@@ -200,6 +204,8 @@ bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
             // A signal or a full local buffer is not a dead peer; a reset or a closed socket is.
             const int error = WSAGetLastError();
             if (error == WSAEINTR || error == WSAEWOULDBLOCK || error == WSAENOBUFS) {
+                const DWORD closeAt = connection.closeAt.load();
+                if (closeAt != 0 && GetTickCount() - closeAt >= kCloseSendTimeoutMs) return false;
                 Sleep(20);
                 continue;
             }
@@ -210,29 +216,28 @@ bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
     return true;
 }
 
-void Forget(const ConnectionPtr& connection) {
+// Remove the link and update reconnect identity under one lock. The game thread must never observe the gap between
+// removal and remembering a dropped Steam peer, or it can destroy that peer's held state.
+void ForgetAndRememberPeer(const ConnectionPtr& connection, bool clean) {
     std::lock_guard<std::mutex> guard(g_lock);
     g_connections.erase(std::remove(g_connections.begin(), g_connections.end(), connection), g_connections.end());
-}
-
-// Host: keeps a Steam guest's id after a link that ended without a goodbye (a dropout, a crash), so a reconnect
-// inside kPeerIdMemoryMs comes back as the same player. A clean end forgets it: the guest left on purpose.
-void RememberPeer(const ConnectionPtr& connection, bool clean) {
-    if (connection->steamId == 0 || connection->id == kHostPeer) return;  // the guest's own link has a fixed id
-    std::lock_guard<std::mutex> guard(g_lock);
+    if (connection->steamId == 0 || connection->id == kHostPeer) return;
     if (clean || connection->saidBye) {
         g_steamPeerIds.erase(connection->steamId);
-        return;
+    } else {
+        g_steamPeerIds[connection->steamId] = RememberedPeer{connection->id, GetTickCount()};
     }
-    g_steamPeerIds[connection->steamId] = RememberedPeer{connection->id, GetTickCount()};
 }
 
 // The writer's last act: the link is over for both directions. A TCP receive loop wakes up from recv() and ends.
 void EndLink(const ConnectionPtr& connection, bool clean) {
-    Forget(connection);
+    ForgetAndRememberPeer(connection, clean);
     if (connection->steamId != 0) {
         if (clean) Write(*connection, *Frame(kNetClose, nullptr, 0));  // Steam says nothing when a link ends: we do
-        RememberPeer(connection, clean);
+        if (connection->id == kHostPeer && g_steamJoinTarget.load() == connection->steamId &&
+            (clean || connection->saidBye)) {
+            g_steamJoinTarget = 0;
+        }
         steam::CloseP2P(connection->steamId);
         return;
     }
@@ -306,6 +311,7 @@ void Greet(const ConnectionPtr& connection, const uint8_t* body, size_t size) {
     }
     if (connection->socket != INVALID_SOCKET) SetTimeout(connection->socket, SO_RCVTIMEO, 0);
     connection->greeted = true;
+    connection->active = true;
     Log("net: guest %u greeted", connection->id);
 }
 
@@ -340,6 +346,8 @@ void ReceiveLoop(ConnectionPtr connection) {
         }
         body.resize(size);
         if (!RecvExact(s, body.data(), size)) break;
+        connection->heard = GetTickCount();
+        connection->active = true;
         Deliver(connection, body.data(), size);
     }
     Log("net: connection to peer %u closed", connection->id);
@@ -536,6 +544,8 @@ bool FeedSteam(const ConnectionPtr& connection, const std::vector<uint8_t>& data
         const uint8_t* body = h + kHeaderSize;
         if (body[0] == kNetClose) {
             connection->saidBye = true;
+            if (connection->id == kHostPeer && g_steamJoinTarget.load() == connection->steamId)
+                g_steamJoinTarget = 0;  // a clean host goodbye must not be reconnected
             return false;
         }
         if (body[0] != kNetPing) Deliver(connection, body, size);
@@ -630,6 +640,7 @@ void SteamThread(unsigned generation) {
             if (connection == nullptr) connection = NewSteamGuest(from, generation);
             if (connection == nullptr) continue;
             connection->heard = GetTickCount();
+            connection->active = true;
             if (FeedSteam(connection, data)) continue;
             Log("net: Steam link to peer %u closed", connection->id);
             Close(*connection, true);
@@ -701,7 +712,18 @@ void Stop() {
     }
 }
 
-bool IsConnected() { return !Connections().empty(); }
+std::vector<ConnectionPtr> LiveConnections() {
+    const DWORD now = GetTickCount();
+    std::vector<ConnectionPtr> live;
+    for (const auto& connection : Connections()) {
+        if (!connection->active) continue;
+        if (connection->steamId != 0 && now - connection->heard.load() > kSteamSilentMs) continue;
+        live.push_back(connection);
+    }
+    return live;
+}
+
+bool IsConnected() { return !LiveConnections().empty(); }
 
 bool RememberedSteamPeer(PeerId peer) {
     const DWORD now = GetTickCount();
@@ -716,7 +738,7 @@ bool ListenFailed() { return g_listenFailed; }
 
 std::vector<PeerId> Peers() {
     std::vector<PeerId> peers;
-    for (const auto& connection : Connections()) peers.push_back(connection->id);
+    for (const auto& connection : LiveConnections()) peers.push_back(connection->id);
     return peers;
 }
 
