@@ -145,6 +145,19 @@ bool QuarantineInvalidJournal(const fs::path& guests) {
     fs::path quarantine = journal;
     quarantine += ".corrupt-" + std::to_string(stamp);
     fs::rename(journal, quarantine, ec);
+    if (ec) return false;
+
+    // The host checkpoint is written while installing a committed journal. If that journal is corrupt,
+    // restoring an older leftover checkpoint on the next load would overwrite the untouched save slot.
+    const fs::path mirror = guests / "trade-host.checkpoint";
+    ec.clear();
+    if (fs::exists(mirror, ec)) {
+        if (ec) return false;
+        fs::path mirrorQuarantine = mirror;
+        mirrorQuarantine += ".corrupt-" + std::to_string(stamp);
+        fs::rename(mirror, mirrorQuarantine, ec);
+        if (ec) return false;
+    }
     return !ec;
 }
 
