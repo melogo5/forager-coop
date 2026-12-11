@@ -448,6 +448,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
                 familiars::HostOnGuest(character::HostGuestName(message.from), message.from);
                 world::HostRequestSnapshot(localPlayer, message.from);
                 dungeons::HostAnnounceTo(localPlayer, message.from, dungeons::SharedRoom(localPlayer));
+                trade::PeerJoined(message.from);
             }
             continue;
         }
@@ -883,6 +884,7 @@ void Host() {
 // Guest: what arrives before the game loop takes it (the host's world and our character) and what to say first.
 void PrepareGuest() {
     g_role = Role::kGuest;
+    trade::Reset();  // reload a pending installed acknowledgement from the previous process/session
     g_myName = character::OwnName();
     net::SetReceiveHandler([](const net::Message& m) {
         return world::HandleMessage(m) || character::GuestHandleReceive(m);
