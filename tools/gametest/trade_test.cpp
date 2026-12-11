@@ -2,6 +2,7 @@
 // files.cpp.
 #include <cassert>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -52,6 +53,21 @@ void Journal() {
     assert(!CommitImages(guests, pair));
     pair[0] = {"sam.cin", Bytes{1, 2, 3}};
     assert(!CommitImages(guests, pair));
+
+    // A modern journal carries peer identity and writes the save fence before applying either image.
+    const auto fencedGuests = dir / "fenced" / "coop_guests";
+    fs::create_directories(fencedGuests);
+    std::array<Image, 2> protectedPair = {Image{"", Cinder(3)}, Image{"alex.cin", Cinder(4)}};
+    protectedPair[0].transactionId = 77;
+    protectedPair[1].peerId = 42;
+    protectedPair[1].transactionId = 77;
+    assert(CommitImages(fencedGuests, protectedPair));
+    assert(InstallImages(fencedGuests));
+    const Bytes fenceBytes = Read(fencedGuests / "trade-fence-42.bin");
+    assert(fenceBytes.size() == sizeof(uint32_t));
+    uint32_t fenceId = 0;
+    memcpy(&fenceId, fenceBytes.data(), sizeof(fenceId));
+    assert(fenceId == 77 && !fs::exists(fencedGuests / "trade.pending"));
 
     // A readable but corrupt transaction journal is quarantined without touching the existing save slot.
     const auto corruptGuests = dir / "corrupt" / "coop_guests";
