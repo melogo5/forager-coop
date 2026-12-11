@@ -17,6 +17,7 @@
 #include "stations.h"
 #include "sync.h"
 #include "session.h"
+#include "character.h"
 
 namespace coop::chests {
 
@@ -88,8 +89,12 @@ struct PendingKey { ChestMsg chest; int local; };
 std::vector<PendingKey> g_pendingKey;  // guest: exact chest identity and local chest id awaiting host response
 std::map<int, std::set<net::PeerId>> g_keys;  // host: chest -> logical players whose key is in it
 std::map<int, ChestMsg> g_keyChests;
-std::map<net::PeerId, std::vector<ChestMsg>> g_refunds;  // host: refusals awaiting exact guest acknowledgement
-std::map<net::PeerId, std::vector<RewardMsg>> g_rewards;  // host: completed rewards awaiting guest acknowledgement
+std::map<std::string, std::vector<ChestMsg>> g_refunds;  // host: refusals keyed by stable guest name
+std::map<std::string, std::vector<RewardMsg>> g_rewards;  // host: completed rewards keyed by stable guest name
+
+std::string GuestIdentity(net::PeerId peer) {
+    return character::HostGuestName(peer);
+}
 // Host: where each treasure chest was when the guests last heard of it.
 struct Spot {
     double x, y;
@@ -214,7 +219,7 @@ void RefundKey(yyc::CInstance* player, const ChestMsg& msg) {
 
 // Host: tell `to` its key cannot be used here, so it takes the key back and stops waiting.
 void QueueRefund(net::PeerId to, const ChestMsg& msg) {
-    auto& pending = g_refunds[to];
+    auto& pending = g_refunds[GuestIdentity(to)];
     if (std::none_of(pending.begin(), pending.end(), [&msg](const ChestMsg& old) { return SameChest(old, msg); }))
         pending.push_back(msg);
     net::SendTo(to, kChestKeyRefused, &msg, sizeof(msg));
@@ -255,7 +260,7 @@ void OpenForEveryone(yyc::CInstance* localPlayer, int chestId, const ChestMsg& m
     const RewardMsg out{msg, static_cast<float>(reward != 0 ? ReadNumber(reward, kSlotItem) : -1)};
     for (const net::PeerId peer : contributors) {
         if (peer == net::kHostPeer) continue;
-        auto& pending = g_rewards[peer];
+        auto& pending = g_rewards[GuestIdentity(peer)];
         if (std::none_of(pending.begin(), pending.end(),
                          [&msg](const RewardMsg& old) { return SameChest(old.chest, msg); }))
             pending.push_back(out);
@@ -483,7 +488,7 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
         case kChestRefundAck: {
             ChestMsg msg{};
             if (!Read(message, &msg) || !IsHost() || !ValidChest(msg)) return true;
-            auto found = g_refunds.find(message.from);
+            auto found = g_refunds.find(GuestIdentity(message.from));
             if (found != g_refunds.end()) {
                 auto& pending = found->second;
                 pending.erase(std::remove_if(pending.begin(), pending.end(),
@@ -501,7 +506,7 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
         case kChestRewardAck: {
             ChestMsg msg{};
             if (!Read(message, &msg) || !IsHost() || !ValidChest(msg)) return true;
-            auto found = g_rewards.find(message.from);
+            auto found = g_rewards.find(GuestIdentity(message.from));
             if (found != g_rewards.end()) {
                 auto& pending = found->second;
                 pending.erase(std::remove_if(pending.begin(), pending.end(),
@@ -541,6 +546,14 @@ void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer) {
     const int need = (std::max)(1, session::ParticipantCount() - 1);
     std::vector<int> ready;
     for (auto& [chestId, keys] : g_keys) {
+        if (keys.count(peer)) {
+            const auto chest = g_keyChests.find(chestId);
+            if (chest != g_keyChests.end()) {
+                // The contribution has already removed a key from this guest's inventory. If the logical peer
+                // finally leaves after the hold window, return it and replay the refund on a later fresh PeerId.
+                QueueRefund(peer, chest->second);
+            }
+        }
         keys.erase(peer);
         if (!keys.empty() && static_cast<int>(keys.size()) >= need) ready.push_back(chestId);
     }
@@ -552,11 +565,12 @@ void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer) {
 }
 
 void OnPeerJoined(net::PeerId peer) {
-    const auto refunds = g_refunds.find(peer);
+    const std::string identity = GuestIdentity(peer);
+    const auto refunds = g_refunds.find(identity);
     if (refunds != g_refunds.end()) {
         for (const ChestMsg& msg : refunds->second) net::SendTo(peer, kChestKeyRefused, &msg, sizeof(msg));
     }
-    const auto rewards = g_rewards.find(peer);
+    const auto rewards = g_rewards.find(identity);
     if (rewards != g_rewards.end()) {
         for (const RewardMsg& msg : rewards->second) net::SendTo(peer, kChestReward, &msg, sizeof(msg));
     }
