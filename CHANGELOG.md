@@ -6,6 +6,13 @@ GitHub release, and the same text goes into the Steam Workshop changenote (see `
 Write it for players: what they can do now and what works that did not, not which commits or PRs did it.
 One line per change; group related fixes into one line.
 
+## v0.2.1
+
+- Reconnects restore the guest character, current shared room and pending trade result after a crash or dropped link.
+- Trade commits use a non-blocking prepare barrier and remain protected until each guest confirms the committed character was installed.
+- Chest keys are returned safely on place changes, and completed chest rewards are replayed after reconnects.
+- Trade, reconnect and recovery UI text is English. The network protocol is version 29.
+
 ## v0.2.0
 
 - Quality of life: while a guest's link is down the screen says so ("connection lost - reconnecting"), so a short
@@ -13,7 +20,7 @@ One line per change; group related fixes into one line.
   Void portal choice as "stay".
 - Install this DLL on the host and every guest (protocol 27).
 
-## v0.0.1
+## v0.1.11
 
 - The Void together: a guest who joins while the host is already inside is brought into the current level, and a
   level start that lands in water or in a solid is moved to the nearest free tile (and is used for respawns too).
@@ -29,22 +36,22 @@ One line per change; group related fixes into one line.
   reached is not reloaded forever.
 - Install this DLL on the host and every guest (protocol 27).
 
-## 0.1.10
+## v0.1.10
 
 - Open the inventory and use Item senden to choose a backpack stack and a player. Both players confirm the gift without a counter-offer.
 - Drag the quantity slider to send part of a stack, or leave it at the maximum for the whole stack.
 - Update the host and all guests to this DLL (protocol 26).
 
-## 0.1.9
+## v0.1.9
 
 - The host and guests now see their own outgoing co-op messages with their player name in the T console.
 
-## 0.1.8
+## v0.1.8
 
 - The F3 trade phone recognizes matrix inventories and stacks with up to eight additional integer attributes. Trading preserves those attributes.
 - Install version.dll 0.1.8 on the host and all guests (protocol 25).
 
-## 0.1.7
+## v0.1.7
 
 - Press T, type in the Forager console and press Enter to chat with the group. Install and enable the bundled ForagerCoopChat companion on each PC.
 - Press F3 in the shared overworld to offer backpack items and review a trade with another player.
