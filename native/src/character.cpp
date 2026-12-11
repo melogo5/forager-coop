@@ -64,7 +64,7 @@ yyc::ScriptFn g_origGearEdit = nullptr;
 // Guest state.
 std::atomic<bool> g_answered{false};
 std::atomic<bool> g_hasStored{false};
-bool g_swapDone = false;
+std::atomic<bool> g_swapDone{false};
 unsigned g_steps = 0;
 unsigned g_settle = 0;
 
@@ -114,13 +114,11 @@ std::string FileKey(const std::string& name) {
 
 // Host: `name`, or name_2, name_3... if a guest linked now goes by it: two guests never share a character.
 std::string FreeName(const std::string& name, net::PeerId peer) {
-    const std::vector<net::PeerId> linked = net::Peers();
+    // Keep reservations for temporarily disconnected and previously introduced guests too. Their character
+    // files outlive the link; reusing the name would make two peers overwrite the same saveData file.
     const auto taken = [&](const std::string& candidate) {
-        for (const net::PeerId other : linked) {
-            const auto found = g_guestNames.find(other);
-            if (other != peer && found != g_guestNames.end() && FileKey(found->second) == FileKey(candidate)) {
-                return true;
-            }
+        for (const auto& [other, existing] : g_guestNames) {
+            if (other != peer && FileKey(existing) == FileKey(candidate)) return true;
         }
         return false;
     };
@@ -301,6 +299,11 @@ void SetGuestName(const std::string& name) {
 }
 
 void GuestOnConnect(net::PeerId host) {
+    // A new process can reuse the host's remembered PeerId after a crash. Force a fresh character/world handshake
+    // on every transport connection rather than trusting the host's retained introduced-name map.
+    g_answered = false;
+    g_hasStored = false;
+    g_swapDone = false;
     const std::string name = g_ownName.empty() ? SavedGuestName() : g_ownName;
     net::SendTo(host, kGuestHello, name.data(), name.size());
     Log("character: introduced as '%s'", name.c_str());
@@ -473,7 +476,8 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
         return true;
     }
     if (message.type == kGuestHello) {
-        if (Introduced(message.from)) return true;
+        // GuestOnConnect sends this again after every reconnect. Re-answer even when the peer id is remembered:
+        // the joining process may be fresh and need both its character and a complete world snapshot.
         const std::string asked = SafeName(std::string(message.payload.begin(), message.payload.end()));
         const std::string name = FreeName(asked, message.from);
         if (name != asked) {
