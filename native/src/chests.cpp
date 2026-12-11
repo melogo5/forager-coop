@@ -16,6 +16,7 @@
 #include "mutant.h"
 #include "stations.h"
 #include "sync.h"
+#include "session.h"
 
 namespace coop::chests {
 
@@ -30,6 +31,7 @@ constexpr uint8_t kChestReward = 100;  // host -> guests: RewardMsg, every key i
 // takes its key back and the chest can be tried again - before this, a guest's key vanished for good if the host
 // could not find its copy of the chest ("chest ... is not here", playtest 11).
 constexpr uint8_t kChestKeyRefused = 121;
+constexpr uint8_t kChestRefundAck = 124;  // guest -> host: this exact refused key was handled
 // The chests' Other_11 (opening: loot, animation; the chest destroys itself afterwards).
 constexpr uint32_t kOpenEvents[] = {
     0x00C3CC20,  // objTreasureChest: needs a key (item 110), gives a gear item (objItemGet)
@@ -80,10 +82,12 @@ yyc::EventFn g_orig[kOpenEventCount] = {};
 bool (*g_isHost)() = nullptr;
 unsigned g_steps = 0;
 bool g_opening = false;                          // we run a chest's own opening: not news
-std::set<int> g_keyGiven;                        // chests (local ids) this player put a key in
-std::vector<std::pair<int, int>> g_pendingKey;   // guest: (host id sent, local id) of chests waiting for the host
-std::map<int, std::set<net::PeerId>> g_keys;     // host: chest -> the players whose key is in it
-std::map<int, ChestMsg> g_keyChests;             // host: the same chests as the guests know them
+std::set<int> g_keyGiven;
+struct PendingKey { ChestMsg chest; int local; };
+std::vector<PendingKey> g_pendingKey;  // guest: exact chest identity and local chest id awaiting host response
+std::map<int, std::set<net::PeerId>> g_keys;  // host: chest -> logical players whose key is in it
+std::map<int, ChestMsg> g_keyChests;
+std::map<net::PeerId, std::vector<ChestMsg>> g_refunds;  // host: refusals awaiting exact guest acknowledgement
 // Host: where each treasure chest was when the guests last heard of it.
 struct Spot {
     double x, y;
@@ -173,10 +177,15 @@ void SayKeys(yyc::CInstance* player, int have, int need) {
     stations::Say(player, text.c_str());
 }
 
+bool SameChest(const ChestMsg& a, const ChestMsg& b) {
+    return a.hostId == b.hostId && a.object == b.object && std::abs(a.x - b.x) <= 1.0f &&
+           std::abs(a.y - b.y) <= 1.0f;
+}
+
 // Guest: forgets the pending entry for a local chest (put in or refused), so a later refusal cannot refund twice.
 void ForgetPending(int local) {
     g_pendingKey.erase(std::remove_if(g_pendingKey.begin(), g_pendingKey.end(),
-                                      [local](const std::pair<int, int>& pending) { return pending.second == local; }),
+                                      [local](const PendingKey& pending) { return pending.local == local; }),
                        g_pendingKey.end());
     g_keyGiven.erase(local);
 }
@@ -184,29 +193,33 @@ void ForgetPending(int local) {
 // Guest: the host could not use the key we put in (no such chest there, or it was already open). Give the key back
 // and let the chest be tried again, instead of waiting forever for the other players' keys.
 void RefundKey(yyc::CInstance* player, const ChestMsg& msg) {
-    int local = 0;
     const auto pending = std::find_if(g_pendingKey.begin(), g_pendingKey.end(),
-                                      [&msg](const std::pair<int, int>& entry) { return entry.first == msg.hostId; });
+                                      [&msg](const PendingKey& entry) { return SameChest(entry.chest, msg); });
     if (pending != g_pendingKey.end()) {
-        local = pending->second;
+        const int local = pending->local;
         g_pendingKey.erase(pending);
-    } else if (!g_pendingKey.empty()) {
-        local = g_pendingKey.back().second;
-        g_pendingKey.pop_back();
-    }
-    if (local != 0) {
         g_keyGiven.erase(local);
-        CallScript(kScriptGainItem, player, kKeyItem);
-        stations::Say(player, "the other player has no such chest - your key is back");
+        if (player != nullptr) {
+            CallScript(kScriptGainItem, player, kKeyItem);
+            stations::Say(player, "the host could not use that chest key - your key was returned");
+        }
     } else {
-        stations::Say(player, "the other player has no such chest");
+        // Duplicate refusals are harmless. Never guess another pending chest.
+        if (player != nullptr) stations::Say(player, "the host refused a chest key");
     }
-    Log("chests: chest %d at (%.0f, %.0f) was not there for the host - key returned", msg.object, msg.x, msg.y);
+    net::Send(kChestRefundAck, &msg, sizeof(msg));
 }
 
 // Host: tell `to` its key cannot be used here, so it takes the key back and stops waiting.
-void RefuseKey(net::PeerId to, const ChestMsg& msg, const char* why) {
+void QueueRefund(net::PeerId to, const ChestMsg& msg) {
+    auto& pending = g_refunds[to];
+    if (std::none_of(pending.begin(), pending.end(), [&msg](const ChestMsg& old) { return SameChest(old, msg); }))
+        pending.push_back(msg);
     net::SendTo(to, kChestKeyRefused, &msg, sizeof(msg));
+}
+
+void RefuseKey(net::PeerId to, const ChestMsg& msg, const char* why) {
+    QueueRefund(to, msg);
     Log("chests: guest %u's key for chest %d at (%.0f, %.0f) refused (%s) - telling it to take the key back", to,
         msg.object, msg.x, msg.y, why);
 }
@@ -239,7 +252,7 @@ void AddKey(yyc::CInstance* localPlayer, int chestId, const ChestMsg& msg, net::
     std::set<net::PeerId>& keys = g_keys[chestId];
     keys.insert(from);
     g_keyChests[chestId] = msg;
-    const int need = 1 + static_cast<int>(net::Peers().size());
+    const int need = session::ParticipantCount();
     const int have = static_cast<int>(keys.size());
     const KeysMsg out{msg, static_cast<uint8_t>(have), static_cast<uint8_t>(need)};
     net::Send(kChestKeys, &out, sizeof(out));
@@ -268,7 +281,7 @@ void OpenKeyChest(yyc::CInstance* self, yyc::CInstance* player, int id) {
     } else {
         constexpr size_t kMaxPendingKeys = 64;  // a flood must not grow this for ever
         if (g_pendingKey.size() >= kMaxPendingKeys) g_pendingKey.erase(g_pendingKey.begin());
-        g_pendingKey.emplace_back(msg.hostId, id);
+        g_pendingKey.push_back(PendingKey{msg, id});
         net::Send(kChestKey, &msg, sizeof(msg));
         Log("chests: put a key in chest %d at (%.0f, %.0f)", msg.object, msg.x, msg.y);
     }
@@ -443,10 +456,23 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
             }, [from, msg] { RefuseKey(from, msg, "not here"); });
             return true;
         }
-        case kChestKeyRefused: {  // host: this key cannot be used; take it back
+        case kChestKeyRefused: {
             ChestMsg msg{};
             if (!Read(message, &msg) || IsHost() || !ValidChest(msg)) return true;
             RefundKey(localPlayer, msg);
+            return true;
+        }
+        case kChestRefundAck: {
+            ChestMsg msg{};
+            if (!Read(message, &msg) || !IsHost() || !ValidChest(msg)) return true;
+            auto found = g_refunds.find(message.from);
+            if (found != g_refunds.end()) {
+                auto& pending = found->second;
+                pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                             [&msg](const ChestMsg& old) { return SameChest(old, msg); }),
+                              pending.end());
+                if (pending.empty()) g_refunds.erase(found);
+            }
             return true;
         }
         case kChestKeys: {
@@ -477,9 +503,8 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
 }
 
 void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer) {
-    // Fewer players now need fewer keys: a chest that waited only for the one who left opens (and a key the host
-    // put in is not stuck there when the last guest goes).
-    const int need = 1 + static_cast<int>(net::Peers().size());
+    // Called before session::TrackPeers removes this peer from the logical roster.
+    const int need = (std::max)(1, session::ParticipantCount() - 1);
     std::vector<int> ready;
     for (auto& [chestId, keys] : g_keys) {
         keys.erase(peer);
@@ -492,7 +517,40 @@ void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer) {
     }
 }
 
-void Reset() {
+void OnPeerJoined(net::PeerId peer) {
+    const auto refunds = g_refunds.find(peer);
+    if (refunds != g_refunds.end()) {
+        for (const ChestMsg& msg : refunds->second) net::SendTo(peer, kChestKeyRefused, &msg, sizeof(msg));
+    }
+    for (const auto& [chestId, keys] : g_keys) {
+        const auto chest = g_keyChests.find(chestId);
+        if (chest == g_keyChests.end()) continue;
+        const KeysMsg state{chest->second, static_cast<uint8_t>(keys.size()),
+                            static_cast<uint8_t>(session::ParticipantCount())};
+        net::SendTo(peer, kChestKeys, &state, sizeof(state));
+    }
+}
+
+void Reset(yyc::CInstance* localPlayer) {
+    if (IsHost()) {
+        for (const auto& [chestId, keys] : g_keys) {
+            const auto chest = g_keyChests.find(chestId);
+            if (chest == g_keyChests.end()) continue;
+            for (const net::PeerId peer : keys) {
+                if (peer == net::kHostPeer) {
+                    if (localPlayer != nullptr) CallScript(kScriptGainItem, localPlayer, kKeyItem);
+                } else {
+                    QueueRefund(peer, chest->second);
+                }
+            }
+        }
+    } else if (localPlayer != nullptr) {
+        for (const PendingKey& pending : g_pendingKey) {
+            (void)pending;
+            CallScript(kScriptGainItem, localPlayer, kKeyItem);
+        }
+        if (!g_pendingKey.empty()) stations::Say(localPlayer, "chest changed - pending keys were returned");
+    }
     g_keyGiven.clear();
     g_pendingKey.clear();
     g_keys.clear();
