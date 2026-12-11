@@ -132,28 +132,28 @@ void ClearView(std::string message) {
 void Show(const View& next, yyc::CInstance* p) {
     if (next.status == Busy) {
         abandonPending = false;
-        if (!view.id) ClearView("Partner belegt");
+        if (!view.id) ClearView("partner busy");
         return;
     }
     if (next.status == PartnerReady) {
-        if (view.id == next.id && view.status == Review && !confirmed) status = "Partner bereit - pruefen";
+        if (view.id == next.id && view.status == Review && !confirmed) status = "partner ready - review";
         return;
     }
     if (next.status == Aborted || next.status == Completed) {
-        if (next.id == view.id) ClearView(next.status == Completed ? "Abgeschlossen" : "Abgebrochen");
+        if (next.id == view.id) ClearView(next.status == Completed ? "completed" : "cancelled");
         return;
     }
     if ((!view.id && next.status != Invited && next.status != Review) || (view.id && next.id != view.id))
         return;
-    if (!view.id && !open && p) stations::Say(p, "Handelsanfrage - F3");
+    if (!view.id && !open && p) stations::Say(p, "trade request - f3");
     if (next.status == Review) {
         giftMode = EmptyOffer(next.give) || EmptyOffer(next.receive);
         submitted = true;
     }
     view = next;
     selected = next.partner;
-    if (next.status == Invited) status = submitted ? "Wartet auf Partner" : "Angebot auswaehlen";
-    if (next.status == Review) status = confirmed ? "Bereit - wartet" : "Beide Angebote pruefen";
+    if (next.status == Invited) status = submitted ? "waiting for partner" : "choose an offer";
+    if (next.status == Review) status = confirmed ? "ready - waiting" : "review both offers";
 }
 void Notify(int side, Status state, yyc::CInstance* p) {
     const View msg{pair.id, state, pair.peer[1 - side], pair.offer[side], pair.offer[1 - side]};
@@ -321,7 +321,7 @@ void Send(const Request& request, yyc::CInstance* p) {
     if (Host())
         OnRequest(0, request, p);
     else if (!net::SendTo(0, kRequest, &request, sizeof(request)))
-        ClearView("Verbindung verloren");
+        ClearView("connection lost");
 }
 
 void ClosePhone(yyc::CInstance* player) {
@@ -414,8 +414,9 @@ bool BeforeLoad() {
 }
 bool AcceptCharacterSave(Peer peer) { return saveFence.find(peer) == saveFence.end() && Recover(); }
 void PeerLeft(Peer peer) {
-    if (Host() && pair.id && pair.Side(peer) >= 0) Finish(Aborted, nullptr);
-    if (view.id && (view.partner == peer || (!Host() && !peer))) ClearView("Partner getrennt");
+    if (Host() && pair.id && pair.Side(peer) >= 0 && !hostBarrier.committed) Finish(Aborted, nullptr);
+    if (view.id && (view.partner == peer || (!Host() && !peer)) && guestInstalledPending == 0)
+        ClearView("partner disconnected");
 }
 void Reset() {
     pair = {};
@@ -423,6 +424,7 @@ void Reset() {
     guestBarrier = {};
     installedTransactions.clear();
     pendingDecisions.clear();
+    saveFence.clear();
     guestInstalledPending = 0;
     guestInstalledPartner = 0;
     guestInstalledSteps = decisionRetrySteps = 0;
@@ -487,6 +489,41 @@ bool Handle(const net::Message& m, yyc::CInstance* p) {
     return true;
 }
 
+void Tick(yyc::CInstance* p) {
+    if (Host()) {
+        if (pair.id && !hostBarrier.active && Clock::now() > pair.expires) Finish(Aborted, p);
+        if (hostBarrier.active) {
+            if (hostBarrier.committed) {
+                TryFinishHostCommit(p);
+            } else if (Clock::now() >= hostBarrier.deadline) {
+                Log("trade: transaction %u timed out waiting for prepared checkpoints", hostBarrier.id);
+                Finish(Aborted, p);
+            }
+        }
+        if (++decisionRetrySteps >= 30) {
+            decisionRetrySteps = 0;
+            for (auto it = pendingDecisions.begin(); it != pendingDecisions.end();) {
+                if (net::SendTo(it->first, kDecision, &it->second, sizeof(it->second)))
+                    it = pendingDecisions.erase(it);
+                else
+                    ++it;
+            }
+        }
+        return;
+    }
+    if (guestBarrier.active && Clock::now() >= guestBarrier.deadline) {
+        Log("trade: host did not decide transaction %u in time; rejoining for recovery", guestBarrier.view.id);
+        guestBarrier.active = false;
+        session::RejoinAfterTrade(p);
+        return;
+    }
+    if (guestInstalledPending != 0 && net::IsConnected() && ++guestInstalledSteps >= 30) {
+        guestInstalledSteps = 0;
+        const Request installed{guestInstalledPending, Installed, guestInstalledPartner, {}};
+        net::SendTo(0, kRequest, &installed, sizeof(installed));
+    }
+}
+
 bool Input(yyc::CInstance* p) {
     if (session::CurrentRole() == session::Role::kNone) return false;
     if (voidzone::PromptOpen()) {
@@ -515,17 +552,17 @@ bool Input(yyc::CInstance* p) {
     if (!open) {
         if (!net::IsConnected() || !Here(p)) return false;
         if (!input::Install()) {
-            stations::Say(p, "Trade: Eingabe nicht verfuegbar");
+            stations::Say(p, "trade: input unavailable");
             return false;
         }
         input::Capture(true);
         open = true;
         if (!view.id) giftMode = inventoryButton;
         focus = whichStack = whichPeer = quantity = 0;
-        if (!view.id) status = "Partner auswaehlen";
+        if (!view.id) status = "choose a partner";
     }
     auto roster = session::TradePartners();
-    if (roster.empty() && !view.id && !submitted) status = "Kein Partner verfuegbar";
+    if (roster.empty() && !view.id && !submitted) status = "no partner available";
     auto stacks = Bag(p, toggle);
     auto l = Phone();
     int direction = int(gui::KeyPressed(VK_RIGHT)) - int(gui::KeyPressed(VK_LEFT));
@@ -572,7 +609,7 @@ bool Input(yyc::CInstance* p) {
         if (entry.first == selected) partnerName = entry.second + " #" + std::to_string(selected);
     if (activate && view.status == Review && view.id && !confirmed) {
         if (!CanExchange(p, view.give, view.receive)) {
-            status = "Bestand / Platz pruefen";
+            status = "check inventory / space";
             return true;
         }
         confirmed = true;
@@ -593,7 +630,7 @@ void Draw(yyc::CInstance* p) {
             auto button = SendButton();
             gui::Fill(button, gui::Rgb(41, 56, 63));
             gui::Frame(button, gui::Rgb(133, 228, 184));
-            gui::Text((button.x1 + button.x2) / 2, (button.y1 + button.y2) / 2, "Item senden",
+            gui::Text((button.x1 + button.x2) / 2, (button.y1 + button.y2) / 2, "send item",
                       (button.y2 - button.y1) / 30, gui::kWhite, gui::kAlignCenter);
         }
         gui::End();
@@ -608,19 +645,19 @@ void Draw(yyc::CInstance* p) {
     gui::Fill(l.Box(3, 4, 299, 304), 0, 0.48);
     gui::Fill(l.Box(0, 0, 296, 300), shell);
     gui::Frame(l.Box(0, 0, 296, 300), mint);
-    text(14, 24, giftMode ? "Item senden" : "Handel", mint, 1.3);
+    text(14, 24, giftMode ? "Item senden" : "trade", mint, 1.3);
     text(260, 24, "x", gui::kWhite, 1.2);
     const Offer own = view.id ? view.give : draft;
     const std::string rows[] = {
         "Partner   " + partnerName,
         ValidOffer(own)
-            ? "Fach " + std::to_string(own.stack.slot + 1) + "   Item #" + std::to_string(own.stack.item)
-            : (view.id && giftMode ? "Geschenk empfangen" : "Kein Stapel"),
-        "Menge   " + std::to_string(own.amount) + " / " + std::to_string(own.stack.count),
+            ? "slot " + std::to_string(own.stack.slot + 1) + "   Item #" + std::to_string(own.stack.item)
+            : (view.id && giftMode ? "incoming gift" : "no stack"),
+        "amount   " + std::to_string(own.amount) + " / " + std::to_string(own.stack.count),
         confirmed               ? "Bereit"
-        : view.status == Review ? "Bestaetigen"
-        : giftMode              ? "Senden"
-                                : "Anbieten"};
+        : view.status == Review ? "confirm"
+        : giftMode              ? "send"
+                                : "offer"};
     for (int i = 0; i < 4; ++i) {
         int top = 50 + i * 40;
         gui::Fill(l.Box(12, top, 284, top + 36), surface);
@@ -638,9 +675,9 @@ void Draw(yyc::CInstance* p) {
         gui::Fill(l.Box(32, 157, knob, 161), mint);
         gui::Fill(l.Box(knob - 3, 154, knob + 3, 166), mint);
     }
-    text(16, 227, "Erhalt   " + Item(view.receive), gui::kWhite, 0.85);
+    text(16, 227, "receive   " + Item(view.receive), gui::kWhite, 0.85);
     text(16, 254, status, mint, 0.85);
-    text(16, 280, "Pfeile / Enter     F3 schliessen", gui::kWhite, 0.65);
+    text(16, 280, "arrows / enter     f3 closes", gui::kWhite, 0.65);
     gui::End();
 }
 }  // namespace coop::trade
