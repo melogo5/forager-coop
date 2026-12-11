@@ -243,6 +243,11 @@ void HostAnnounce(yyc::CInstance* self, int place) {
     net::Send(kGoRoom, &msg, sizeof(msg));
 }
 
+void HostAnnounceTo(yyc::CInstance* self, net::PeerId peer, int place) {
+    const RoomMsg msg = Describe(self, place);
+    net::SendTo(peer, kGoRoom, &msg, sizeof(msg));
+}
+
 void GuestAsk(yyc::CInstance* self, int place) {
     const RoomMsg msg = Describe(self, place);
     net::Send(kAskRoom, &msg, sizeof(msg));
@@ -265,7 +270,11 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer, bool* stop
                        std::isfinite(msg.currentDungeon);
     if (!valid) return true;
     if (message.type == kAskRoom && !IsGuest()) {
-        if (CurrentPlace(localPlayer) == msg.room) return true;
+        if (CurrentPlace(localPlayer) == msg.room) {
+            const RoomMsg current = Describe(localPlayer, msg.room);
+            net::SendTo(message.from, kGoRoom, &current, sizeof(current));
+            return true;
+        }
         Log("dungeons: guest %u asks to go to place %d - going", message.from, msg.room);
         if (!voidzone::HostGo(localPlayer, msg.room)) Go(localPlayer, msg);
         return true;
