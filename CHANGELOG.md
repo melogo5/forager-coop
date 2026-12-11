@@ -38,7 +38,7 @@ One line per change; group related fixes into one line.
 
 ## v0.1.10
 
-- Open the inventory and use Item senden to choose a backpack stack and a player. Both players confirm the gift without a counter-offer.
+- Open the inventory and use send item to choose a backpack stack and a player. Both players confirm the gift without a counter-offer.
 - Drag the quantity slider to send part of a stack, or leave it at the maximum for the whole stack.
 - Update the host and all guests to this DLL (protocol 26).
 
