@@ -77,6 +77,9 @@ void Journal() {
         bad << "not a valid trade journal";
         std::ofstream save(corruptGuests.parent_path() / "Data.cin", std::ios::binary);
         save << "safe";
+        std::ofstream mirror(corruptGuests / "trade-host.checkpoint", std::ios::binary);
+        const Bytes staleCheckpoint = Cinder(9);
+        mirror.write(reinterpret_cast<const char*>(staleCheckpoint.data()), staleCheckpoint.size());
     }
     assert(QuarantineInvalidJournal(corruptGuests));
     assert(!fs::exists(corruptGuests / "trade.pending"));
@@ -85,6 +88,13 @@ void Journal() {
         if (entry.path().filename().string().find("trade.pending.corrupt-") == 0) quarantined = true;
     }
     assert(quarantined);
+    assert(!fs::exists(corruptGuests / "trade-host.checkpoint"));
+    bool mirrorQuarantined = false;
+    for (const auto& entry : fs::directory_iterator(corruptGuests)) {
+        if (entry.path().filename().string().find("trade-host.checkpoint.corrupt-") == 0) mirrorQuarantined = true;
+    }
+    assert(mirrorQuarantined);
+    assert(RestoreHostImage(corruptGuests));  // no stale mirror remains to overwrite the untouched save
     assert(Read(corruptGuests.parent_path() / "Data.cin") == Bytes({'s', 'a', 'f', 'e'}));
     assert(!QuarantineInvalidJournal(corruptGuests));
     fs::remove_all(dir);
