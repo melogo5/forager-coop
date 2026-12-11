@@ -29,10 +29,13 @@ except re.error as error:
 
 actual = []
 for match in pattern.finditer(powershell):
-    base, relative = match.group(1), match.group(2)
+    token = match.group(0)
+    base, relative = token[1:].split("\\", 1)
     relative = relative.replace("\\", "/")
     actual.append(relative if base == "root" else f"third_party/minhook/{relative}")
 
+if not expected:
+    sys.exit("no source files were parsed from the MSVC source list")
 if sorted(expected) != sorted(actual):
     missing = sorted(set(expected) - set(actual))
     extra = sorted(set(actual) - set(expected))
