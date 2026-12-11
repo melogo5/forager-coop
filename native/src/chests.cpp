@@ -228,14 +228,23 @@ void RefuseKey(net::PeerId to, const ChestMsg& msg, const char* why) {
 // it put in), and the guests open theirs with the same reward.
 void OpenForEveryone(yyc::CInstance* localPlayer, int chestId, const ChestMsg& msg) {
     yyc::CInstance* chest = yyc::FindInstance(chestId);
+    const auto foundKeys = g_keys.find(chestId);
+    const std::vector<net::PeerId> contributors =
+        foundKeys == g_keys.end() ? std::vector<net::PeerId>{}
+                                  : std::vector<net::PeerId>(foundKeys->second.begin(), foundKeys->second.end());
     g_keys.erase(chestId);
     g_keyChests.erase(chestId);
     g_keyGiven.erase(chestId);
     if (chest == nullptr) {
-        // The host's copy vanished before every key arrived: no reward can be sent, so give the keys back instead
-        // of leaving the guests waiting for one.
-        for (const net::PeerId peer : net::Peers()) net::SendTo(peer, kChestKeyRefused, &msg, sizeof(msg));
-        Log("chests: chest %d at (%.0f, %.0f) is gone with every key in - telling the guests to take their keys back",
+        // The host's copy vanished before every key arrived. Refund the actual contributors, including held peers.
+        for (const net::PeerId peer : contributors) {
+            if (peer == net::kHostPeer) {
+                if (localPlayer != nullptr) CallScript(kScriptGainItem, localPlayer, kKeyItem);
+            } else {
+                QueueRefund(peer, msg);
+            }
+        }
+        Log("chests: chest %d at (%.0f, %.0f) is gone with every key in - refunding contributors",
             msg.object, msg.x, msg.y);
         return;
     }
