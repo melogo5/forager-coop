@@ -116,7 +116,9 @@ bool InstallImages(const fs::path& guests) {
     // process crashes at any point after commit, a stale pre-trade upload is still rejected on the next join.
     for (const Image& image : images) {
         if (image.peerId == 0 || image.transactionId == 0) continue;
-        const fs::path fence = guests / ("trade-fence-" + std::to_string(image.peerId) + ".bin");
+        const std::string guestKey = fs::u8path(image.guestFile).stem().u8string();
+        if (guestKey.empty()) return false;
+        const fs::path fence = guests / ("trade-fence-" + guestKey + ".bin");
         if (!files::WriteAtomic(fence, reinterpret_cast<const uint8_t*>(&image.transactionId),
                                 sizeof(image.transactionId)))
             return false;
