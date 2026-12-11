@@ -32,6 +32,7 @@ constexpr uint8_t kChestReward = 100;  // host -> guests: RewardMsg, every key i
 // could not find its copy of the chest ("chest ... is not here", playtest 11).
 constexpr uint8_t kChestKeyRefused = 121;
 constexpr uint8_t kChestRefundAck = 124;  // guest -> host: this exact refused key was handled
+constexpr uint8_t kChestRewardAck = 125;  // guest -> host: this exact chest reward was applied
 // The chests' Other_11 (opening: loot, animation; the chest destroys itself afterwards).
 constexpr uint32_t kOpenEvents[] = {
     0x00C3CC20,  // objTreasureChest: needs a key (item 110), gives a gear item (objItemGet)
@@ -88,6 +89,7 @@ std::vector<PendingKey> g_pendingKey;  // guest: exact chest identity and local 
 std::map<int, std::set<net::PeerId>> g_keys;  // host: chest -> logical players whose key is in it
 std::map<int, ChestMsg> g_keyChests;
 std::map<net::PeerId, std::vector<ChestMsg>> g_refunds;  // host: refusals awaiting exact guest acknowledgement
+std::map<net::PeerId, std::vector<RewardMsg>> g_rewards;  // host: completed rewards awaiting guest acknowledgement
 // Host: where each treasure chest was when the guests last heard of it.
 struct Spot {
     double x, y;
@@ -251,7 +253,14 @@ void OpenForEveryone(yyc::CInstance* localPlayer, int chestId, const ChestMsg& m
     CallScript(kScriptGainItem, localPlayer, kKeyItem);
     const int reward = OpenForReward(chest, localPlayer);
     const RewardMsg out{msg, static_cast<float>(reward != 0 ? ReadNumber(reward, kSlotItem) : -1)};
-    net::Send(kChestReward, &out, sizeof(out));
+    for (const net::PeerId peer : contributors) {
+        if (peer == net::kHostPeer) continue;
+        auto& pending = g_rewards[peer];
+        if (std::none_of(pending.begin(), pending.end(),
+                         [&msg](const RewardMsg& old) { return SameChest(old.chest, msg); }))
+            pending.push_back(out);
+        net::SendTo(peer, kChestReward, &out, sizeof(out));
+    }
     Log("chests: every key is in chest %d at (%.0f, %.0f) - opened for everyone, reward item %.0f", msg.object, msg.x,
         msg.y, out.item);
 }
@@ -489,20 +498,36 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
             if (Read(message, &msg)) SayKeys(localPlayer, msg.have, msg.need);
             return true;
         }
+        case kChestRewardAck: {
+            ChestMsg msg{};
+            if (!Read(message, &msg) || !IsHost() || !ValidChest(msg)) return true;
+            auto found = g_rewards.find(message.from);
+            if (found != g_rewards.end()) {
+                auto& pending = found->second;
+                pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                             [&msg](const RewardMsg& old) { return SameChest(old.chest, msg); }),
+                              pending.end());
+                if (pending.empty()) g_rewards.erase(found);
+            }
+            return true;
+        }
         case kChestReward: {  // every key is in: open ours, and its reward is the host's
             RewardMsg msg{};
             if (!Read(message, &msg) || !ValidChest(msg.chest) || !std::isfinite(msg.item)) return true;
             WithChest(localPlayer, msg.chest, [localPlayer, msg](int local) {
                 ForgetPending(local);
-                if (Opened(local)) return;
-                CallScript(kScriptGainItem, localPlayer, kKeyItem);  // the key its opening takes
-                const int reward = OpenForReward(yyc::FindInstance(local), localPlayer);
-                if (reward != 0 && msg.item >= 0) {
-                    yyc::RValue item = yyc::Real(msg.item);
-                    yyc::SetVar(reward, kSlotItem, &item);
+                if (!Opened(local)) {
+                    CallScript(kScriptGainItem, localPlayer, kKeyItem);  // the key its opening takes
+                    const int reward = OpenForReward(yyc::FindInstance(local), localPlayer);
+                    if (reward != 0 && msg.item >= 0) {
+                        yyc::RValue item = yyc::Real(msg.item);
+                        yyc::SetVar(reward, kSlotItem, &item);
+                    }
+                    Log("chests: chest %d at (%.0f, %.0f) opened for everyone - reward item %.0f", msg.chest.object,
+                        msg.chest.x, msg.chest.y, msg.item);
                 }
-                Log("chests: chest %d at (%.0f, %.0f) opened for everyone - reward item %.0f", msg.chest.object,
-                    msg.chest.x, msg.chest.y, msg.item);
+                // A duplicate reward only repeats its acknowledgement; it never grants the item twice.
+                net::Send(kChestRewardAck, &msg.chest, sizeof(msg.chest));
             }, [] {});
             return true;
         }
@@ -530,6 +555,10 @@ void OnPeerJoined(net::PeerId peer) {
     const auto refunds = g_refunds.find(peer);
     if (refunds != g_refunds.end()) {
         for (const ChestMsg& msg : refunds->second) net::SendTo(peer, kChestKeyRefused, &msg, sizeof(msg));
+    }
+    const auto rewards = g_rewards.find(peer);
+    if (rewards != g_rewards.end()) {
+        for (const RewardMsg& msg : rewards->second) net::SendTo(peer, kChestReward, &msg, sizeof(msg));
     }
     for (const auto& [chestId, keys] : g_keys) {
         const auto chest = g_keyChests.find(chestId);
