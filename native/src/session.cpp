@@ -92,7 +92,7 @@ constexpr unsigned kOfflineGraceSteps = 600;
 // A Steam guest whose link went away may come back under the same peer id (net::RememberedSteamPeer): hold its
 // puppet, stations and chest keys this long first, so a dropout does not cost them. A guest that left on purpose
 // is not remembered by net.cpp, so the hold never applies to it.
-constexpr unsigned kPeerLeftGraceSteps = 600;
+constexpr unsigned kPeerLeftGraceSteps = 1800;
 std::map<net::PeerId, unsigned> g_peerMissingSince;  // host: when the link of a held peer went away
 constexpr uint32_t kScriptIsMenuOpen = 0x00835040;
 constexpr int kObjPlayer = yyc::obj::player;
@@ -422,11 +422,11 @@ void HandleMessages(yyc::CInstance* localPlayer) {
             continue;
         }
         if (IsStaleClaim(message) || FromGuestButHostOnly(message)) continue;
-        if (g_role == Role::kHost && message.from != net::kHostPeer) Relay(message);
         if (trade::Handle(message, localPlayer)) {
             if (g_leaving) return;
             continue;
         }
+        if (g_role == Role::kHost && message.from != net::kHostPeer) Relay(message);
         if (sync::Handle(message, localPlayer) || mobs::Handle(message, localPlayer) ||
             storage::Handle(message, localPlayer) || land::Handle(message, localPlayer) ||
             clock::Handle(message, localPlayer) ||
@@ -447,6 +447,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
                 skills::HostOnGuest(character::HostGuestName(message.from), message.from, localPlayer);
                 familiars::HostOnGuest(character::HostGuestName(message.from), message.from);
                 world::HostRequestSnapshot(localPlayer, message.from);
+            dungeons::HostAnnounceTo(localPlayer, message.from, dungeons::SharedRoom(localPlayer));
             }
             continue;
         }
@@ -494,14 +495,23 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         return std::find(list.begin(), list.end(), peer) != list.end();
     };
     for (const net::PeerId peer : peers) {
-        g_peerMissingSince.erase(peer);  // linked again: nothing of its was taken away
-        if (known(g_peers, peer)) continue;
+        const bool returned = g_peerMissingSince.erase(peer) != 0;
+        if (known(g_peers, peer)) {
+            if (returned && g_role == Role::kHost) {
+                // The held peer kept its identity and contributions, but it may have missed room and chest updates.
+                chests::OnPeerJoined(peer);
+                dungeons::HostAnnounceTo(localPlayer, peer, dungeons::SharedRoom(localPlayer));
+                Log("session: player %u reappeared - replaying current room and pending chest results", peer);
+            }
+            continue;
+        }
         Log("session: player %u joined", peer);
         const HelloMsg hello{OurProtocol()};
         net::SendTo(peer, kHello, &hello, sizeof(hello));
         if (g_role == Role::kHost) {
             stations::OnPeerJoined(peer);
             storage::OnPeerJoined(peer);
+            dungeons::HostAnnounceTo(localPlayer, peer, dungeons::SharedRoom(localPlayer));
         }
     }
     std::vector<net::PeerId> present = peers;
@@ -754,7 +764,7 @@ void Tick(yyc::CInstance* localPlayer) {
             puppet::DestroyAll(localPlayer);
             emotes::Reset();
             sync::Reset();  // a guest coming back starts over: new replicas, new drops
-            chests::Reset();  // ids are new after a rejoin: no key is waiting on a stale chest
+            chests::Reset(localPlayer);  // refund outstanding contributions before old chest ids are discarded
             storage::Reset();
             stations::Reset();
             fishing::Reset();
@@ -783,7 +793,7 @@ void Tick(yyc::CInstance* localPlayer) {
         if (g_lastSharedRoom != -1) {
             Log("session: the shared room is now %d - replicas and enemies start over", place);
             sync::ResetForNewPlace();
-            chests::Reset();  // chest ids of the old place mean nothing here (a key would wait forever)
+            chests::Reset(localPlayer);  // refund contributions before old-place chest ids are discarded
             reconcile::Reset();
             puzzles::Reset();
             commands::Reset();
@@ -830,6 +840,7 @@ void Tick(yyc::CInstance* localPlayer) {
     skills::Tick(localPlayer, g_role == Role::kHost);
     HandleMessages(localPlayer);
     if (g_leaving) return;
+    trade::Tick(localPlayer);
     KeepSwing(localPlayer);
     if (g_steps % kSendEverySteps == 0) {
         const PlayerStateMsg state = CaptureState(localPlayer);
@@ -1014,6 +1025,7 @@ void RejoinAfterTrade(yyc::CInstance* player) {
 }
 
 Role CurrentRole() { return g_role; }
+int ParticipantCount() { return 1 + static_cast<int>(g_peers.size()); }
 bool IsConnected() { return net::IsConnected(); }
 
 // The world's Draw GUI End: a guest whose link is down says so. Inside the grace the world keeps running, so
