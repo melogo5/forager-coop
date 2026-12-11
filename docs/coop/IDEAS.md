@@ -1,59 +1,25 @@
-# Идеи (не в работе)
+# Ideas and deferred work
 
-Сюда — идеи, которые решили пока не трогать. У каждой — откуда она и что о ней известно.
+This document records decisions and ideas that are not active implementation tasks.
 
-## ~~Невидимый игрок-сервер~~ (2026-10-21, идея пользователя) — отменено
+## Invisible dedicated game instance — cancelled
 
-**Отменено пользователем 2026-10-23.** Ниже — анализ, оставлен для истории.
+The proposal was to launch a second hidden Forager process alongside the host. That process would remain in the world and act as the server, allowing the visible host to enter menus or leave without stopping simulation.
 
-При создании кооп-сервера вместе с хостом запускается ещё одна копия игры — невидимый игрок, который всегда стоит в
-мире (например, на стартовом острове) и держит его прогруженным. Вся синхронизация мира (объекты, дроп, враги,
-предметы) идёт через него: он — сервер-обработчик, а живой хост подключается к нему как обычный гость.
+The idea was cancelled on 2026-10-23. It would require moving host-only privileges (shared progression, coins, land purchases, achievements, and host loot) to a separate authority, running two full game processes, and handling the fact that one game instance cannot be in both the overworld and a dungeon. Reconstructing the existing interiors inside the world room was a smaller solution; see INTERIORS.md.
 
-Что даёт: мир не встаёт никогда — ни пока кто-то в интерьере, дереве навыков или меню, ни когда живой хост вышел.
+## Shared key chests — implemented
 
-Анализ (2026-10-21):
-- **Реально**: путь гостя уже есть и проверен вчетвером — живой хост стал бы ещё одним гостем; две копии Forager на
-  одном ПК уже работают в тестах (`steam_appid.txt`); невидимый неактивный персонаж уже есть (`puppet::SetInert`).
-- **Главная работа** — привилегии хоста: общий уровень и опыт, монеты, покупка островов, достижения, сбор своего
-  лута сейчас завязаны на «хост = свой игрок»; их надо перевести на сообщения от живого хоста.
-- **Не решает данжи**: сервер не может быть одновременно в мире и в комнате данжа.
-- **Нагрузка**: две полные копии игры на ПК хоста; проверить, работает ли спрятанная/свёрнутая копия на полной скорости.
-- Запуск и остановку скрытой копии делает DLL; сейв мира — у сервера, персонаж живого хоста — как у гостей.
-- Оценка: 3–5 больших сессий. Сейчас интерьеры решаются дешевле — сборкой интерьера в комнате мира
-  ([INTERIORS.md](INTERIORS.md)).
+The design is a group chest: every logical participant contributes a key, and everyone receives the same reward when the required contributions are complete. This avoids a chest disappearing for a guest merely because the host opened it while that guest was away.
 
-## Сундук на всех (2026-10-23, идея пользователя)
+The implementation is in native/src/chests.cpp. Disconnect, room-change, refund, and reward replay paths are covered by the current regression work; live multiplayer validation is still required.
 
-Вместо «у каждого свой сундук» (сделано после плейтеста 4, [PLAYTEST4.md](PLAYTEST4.md) #9): сундук открывается,
-когда принесено столько ключей, сколько игроков (вдвоём — 2), и при открытии **все** игроки одновременно получают
-один и тот же предмет. Плюс: сундук, открытый хостом до входа гостя, не «пропадает» для гостя — его просто нет ни
-у кого. Нужно: свой счётчик ключей у сундука на хосте (ключи забирать у каждого игрока), выдача предмета каждому
-(у хоста — от марионеток), подсказка «нужно ещё N ключей».
+## Two-player pressure-plate dungeon — deferred
 
-## Данж для двоих с нажимными плитами (2026-11-11, идея пользователя) — отложено
+The idea is a puzzle door that requires both players to stand on separate pressure plates. The base game does not provide a suitable pressure-plate object or sprite, so the mod would need to implement the visual and interaction logic itself. Existing dungeon rooms are fixed GameMaker rooms, making a new room a larger undertaking.
 
-Плиты, на которых должны стоять оба игрока, чтобы открылась дверь: новый данж или плиты в существующем.
-Пользователь решил пока не делать (2026-11-11). Что выяснено:
+The preferred future prototype is two plates in an existing dungeon, with host-owned occupancy state and a door that remains closed until both players are present. This work was deferred on 2026-11-11.
 
-- **Плит в игре нет** — ни объекта, ни спрайта (`decompiled/data/objects.tsv`). Плита будет целиком нашей: спрайт
-  через `sprite_add` из PNG в DLL (`assets::AddSprite`, как кнопка COOP и `coop_fx.png`), логика в DLL: «на плите
-  стоит свой игрок или марионетка» — позиции всех игроков уже известны (`puppet::Instance`).
-- **Данжи — готовые комнаты GameMaker** (14–21 в `rooms.tsv`); мод не меняет файлы игры, новую комнату в `data.win`
-  не добавить.
-- **Вариант А (рекомендован, 1–2 сессии): плиты в существующем данже.** Состояние плит — у хоста, синхронизация как
-  у фонарей (`dungeons.cpp`, `kLanternLit`). Например, существующая `objDungeonDoor` не открывается, пока на двух
-  дальних плитах не стоят оба игрока. Нужно разобрать, как дверь открывается сама (её `Step_0`/`Alarm_0`), чтобы
-  не дать ей открыться раньше.
-- **Вариант Б (3–5+ сессий): новый данж**, собранный на лету через `instance_create` (стены `parSolid`, двери, враги,
-  сундуки) — как задумано для интерьеров ([INTERIORS.md](INTERIORS.md)); пол из тайлов (`layer_tilemap_create` по
-  номеру функции — не проверено), вход, выход, награда, сохранение прогресса, дизайн уровня координатами без
-  редактора.
-- Начинать с А: готовая плита потом переиспользуется в Б. В одиночку такой данж не пройти — только в коопе.
+## Area damage from lightning potions — declined
 
-## Громовое зелье по площади — friendly fire (2026-11-11) — не делаем
-
-Из той же пачки идей: AoE-урон зелий по другим игрокам. Бросаемых зелий с AoE в Forager нет (все пьются); «по площади»
-бьёт только поле громового зелья вокруг игрока. Пользователь оставил friendly fire только для бомб (сделано:
-`emotes.cpp`, `bombs::InOwnBlastStep`). Если понадобится: передавать «поле включено» и на каждой машине считать
-расстояние до его владельца.
+Area damage from potion effects affecting other players was considered and declined. Friendly fire remains limited to bombs, whose blast can affect nearby players.
