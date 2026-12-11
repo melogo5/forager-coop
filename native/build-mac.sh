@@ -10,7 +10,7 @@ case "$VERSION" in *[!0-9A-Za-z.+-]*) echo "bad version '$VERSION'"; exit 1;; es
 
 LLVM=/opt/homebrew/opt/llvm/bin; LLD=/opt/homebrew/opt/lld/bin; X="$HOME/.xwin"
 # Source list is taken from build.ps1 so there is only one list to maintain.
-SRCS=$(grep -oE '\$(root|mh)\\[^"]+\.(c|cpp)' build.ps1 | sed -e 's/^\$root\\//' -e 's/^\$mh\\/third_party\/minhook\\/' -e 's/\\/\//g')
+SRCS=$(grep -oE '\$(root|mh)\\[^"]+\.(cpp|c)' build.ps1 | sed -e 's/^\$root\\//' -e 's/^\$mh\\/third_party\/minhook\\/' -e 's/\\/\//g')
 mkdir -p build
 
 "$LLVM/clang-cl" --target=i686-pc-windows-msvc -fuse-ld=lld /nologo /O2 /MT /W3 /EHsc /std:c++17 \
