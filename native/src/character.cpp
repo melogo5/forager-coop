@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -70,7 +71,8 @@ unsigned g_settle = 0;
 
 // Host state: the name and process nonce each guest introduced itself with. These survive a transport
 // reconnect, but are cleared when that logical peer finally leaves the session.
-std::map<net::PeerId, std::string> g_guestNames;
+std::map<net::PeerId, std::string> g_guestNames;  // also retained briefly for late final save messages
+std::set<net::PeerId> g_reservedPeers;             // peers still logically in this session, including held reconnects
 std::map<net::PeerId, uint64_t> g_guestNonces;
 
 // Guest process identity: stable across transport reconnects, different after a process restart.
@@ -125,8 +127,10 @@ std::string FreeName(const std::string& name, net::PeerId peer) {
     // Keep reservations for temporarily disconnected and previously introduced guests too. Their character
     // files outlive the link; reusing the name would make two peers overwrite the same saveData file.
     const auto taken = [&](const std::string& candidate) {
-        for (const auto& [other, existing] : g_guestNames) {
-            if (other != peer && FileKey(existing) == FileKey(candidate)) return true;
+        for (const net::PeerId other : g_reservedPeers) {
+            if (other == peer) continue;
+            const auto existing = g_guestNames.find(other);
+            if (existing != g_guestNames.end() && FileKey(existing->second) == FileKey(candidate)) return true;
         }
         return false;
     };
@@ -280,7 +284,10 @@ std::string HostGuestName(net::PeerId peer) {
 }
 
 void HostPeerLeft(net::PeerId peer) {
-    g_guestNames.erase(peer);
+    // Keep the old name mapping briefly so a final CharacterSave already in the inbox is still attributable.
+    // It no longer reserves the name for a future join, and a duplicate-name save is rejected if a new guest
+    // has already claimed the same file key.
+    g_reservedPeers.erase(peer);
     g_guestNonces.erase(peer);
 }
 
@@ -316,9 +323,11 @@ void GuestOnConnect(net::PeerId host) {
     // reused a remembered PeerId after a crash. A fresh process needs the host's stored character; a reconnect
     // must keep its newer in-memory character and only receive a world/room resnapshot.
     const std::string name = g_ownName.empty() ? SavedGuestName() : g_ownName;
-    std::vector<uint8_t> hello(sizeof(g_processNonce) + name.size());
+    const uint8_t needsCharacter = g_answered.load() ? 0 : 1;
+    std::vector<uint8_t> hello(sizeof(g_processNonce) + sizeof(needsCharacter) + name.size());
     memcpy(hello.data(), &g_processNonce, sizeof(g_processNonce));
-    memcpy(hello.data() + sizeof(g_processNonce), name.data(), name.size());
+    hello[sizeof(g_processNonce)] = needsCharacter;
+    memcpy(hello.data() + sizeof(g_processNonce) + sizeof(needsCharacter), name.data(), name.size());
     net::SendTo(host, kGuestHello, hello.data(), hello.size());
     Log("character: introduced as '%s' (process nonce %llu)", name.c_str(),
         static_cast<unsigned long long>(g_processNonce));
@@ -491,14 +500,17 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
         return true;
     }
     if (message.type == kGuestHello) {
-        if (message.payload.size() <= sizeof(uint64_t)) {
+        constexpr size_t kGreetingHeader = sizeof(uint64_t) + sizeof(uint8_t);
+        if (message.payload.size() <= kGreetingHeader) {
             Log("character: guest %u sent an invalid greeting", message.from);
             return true;
         }
         uint64_t nonce = 0;
         memcpy(&nonce, message.payload.data(), sizeof(nonce));
         if (nonce == 0) return true;
-        const std::string asked = SafeName(std::string(message.payload.begin() + sizeof(nonce), message.payload.end()));
+        const bool needsCharacter = message.payload[sizeof(nonce)] != 0;
+        const std::string asked =
+            SafeName(std::string(message.payload.begin() + kGreetingHeader, message.payload.end()));
         const auto previous = g_guestNonces.find(message.from);
         const bool freshProcess = previous == g_guestNonces.end() || previous->second != nonce;
         std::string name;
@@ -510,17 +522,19 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
             const auto existing = g_guestNames.find(message.from);
             name = existing == g_guestNames.end() ? FreeName(asked, message.from) : existing->second;
         }
+        g_reservedPeers.insert(message.from);
         if (name != asked) {
             Log("character: '%s' is playing already; guest %u plays as '%s'", asked.c_str(), message.from,
                 name.c_str());
         }
-        if (freshProcess) {
+        if (freshProcess || needsCharacter) {
             const std::vector<uint8_t> stored = ReadFile(GuestFile(name));
             std::vector<uint8_t> payload{static_cast<uint8_t>(stored.empty() ? 0 : 1)};
             payload.insert(payload.end(), stored.begin(), stored.end());
             net::SendTo(message.from, kCharacter, payload.data(), payload.size());
-            Log("character: guest %u is '%s' (%s; fresh process)", message.from, name.c_str(),
-                stored.empty() ? "new" : "stored character sent");
+            Log("character: guest %u is '%s' (%s; %s)", message.from, name.c_str(),
+                stored.empty() ? "new" : "stored character sent",
+                freshProcess ? "fresh process" : "character response retried");
         } else {
             Log("character: guest %u reconnected in the same process as '%s'; keeping its local character",
                 message.from, name.c_str());
@@ -560,6 +574,7 @@ void Reset() {
     g_swapDone = false;
     g_settle = 0;
     g_guestNames.clear();
+    g_reservedPeers.clear();
     g_guestNonces.clear();
 }
 
