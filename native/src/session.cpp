@@ -85,10 +85,10 @@ constexpr uint32_t kScriptToolSelected = 0x007047B0;  // ToolSelected(): the ite
 constexpr uint32_t kScriptRestartGame = 0x004A5620;  // RestartGame(): what game over uses to reach the menu
 constexpr int kSlotGameMode = 0x527;  // global.gameMode: 0 classic, 1 single island, 2 speedrun, 3 hard
 constexpr unsigned kGuestGiveUpSteps = 1800;         // ~30 s without the host: the guest goes back to the menu
-// ~10 s: a dropped link can come back, and a Wi-Fi dropout of a second or two must not cost the guest its
-// replicas, puppets and chest ids. The reset still comes if the link stays away, and the guest still goes to the
-// menu at kGuestGiveUpSteps.
-constexpr unsigned kOfflineGraceSteps = 600;
+// Match the host's 30-second peer hold. Until the same logical peer is released, the guest must retain its
+// pending chest contributions and local replicas too; otherwise it could refund a key while the host still
+// counts that contribution toward opening the group chest.
+constexpr unsigned kOfflineGraceSteps = 1800;
 // A Steam guest whose link went away may come back under the same peer id (net::RememberedSteamPeer): hold its
 // puppet, stations and chest keys this long first, so a dropout does not cost them. A guest that left on purpose
 // is not remembered by net.cpp, so the hold never applies to it.
