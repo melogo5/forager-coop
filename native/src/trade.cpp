@@ -105,9 +105,16 @@ std::string status, partnerName;
 bool Host() { return session::CurrentRole() == session::Role::kHost; }
 fs::path Guests() { return fs::path(character::WorldNoteFile("trade.pending")).parent_path(); }
 
-fs::path FencePath(Peer peer) { return Guests() / ("trade-fence-" + std::to_string(peer) + ".bin"); }
-fs::path ReceiptPath(Peer peer) { return Guests() / ("trade-installed-" + std::to_string(peer) + ".bin"); }
-fs::path DecisionPath(Peer peer) { return Guests() / ("trade-decision-" + std::to_string(peer) + ".bin"); }
+std::string GuestKey(Peer peer) {
+    // Peer IDs are allocated by the host process and can change after a host restart. The character filename
+    // is stable for the guest's reserved name, so recovery records must use it instead.
+    const fs::path file(character::GuestDataFile(character::HostGuestName(peer), ".cin"));
+    const std::string key = file.stem().u8string();
+    return key.empty() ? "peer-" + std::to_string(peer) : key;
+}
+fs::path FencePath(Peer peer) { return Guests() / ("trade-fence-" + GuestKey(peer) + ".bin"); }
+fs::path ReceiptPath(Peer peer) { return Guests() / ("trade-installed-" + GuestKey(peer) + ".bin"); }
+fs::path DecisionPath(Peer peer) { return Guests() / ("trade-decision-" + GuestKey(peer) + ".bin"); }
 
 bool ReadTransaction(const fs::path& path, uint32_t* id) {
     std::ifstream in(path, std::ios::binary);
