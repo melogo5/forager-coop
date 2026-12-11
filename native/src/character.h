@@ -24,6 +24,8 @@ void SetGuestName(const std::string& name);
 // its last upload may still be in the inbox.
 std::string HostGuestName(net::PeerId peer);
 bool Introduced(net::PeerId peer);
+// Host: forget a guest only after its reconnect hold expires or it leaves cleanly.
+void HostPeerLeft(net::PeerId peer);
 
 // Host: <save area>/saveData<current slot>/coop_guests/<name><extension>, for more of the guest's data.
 std::wstring GuestDataFile(const std::string& name, const char* extension);
