@@ -1,155 +1,53 @@
-# Сценарии ручного тестирования (проверенные клики)
+# Manual co-op test scenarios
 
-Координаты — клиентская область окна 1280×720, отправляются через `gamectl.ps1` (сообщения окну, реальная
-мышь не нужна). Если сценарий пройден заново и что-то сдвинулось — поправь здесь.
+These are manual game checks. The normal game window is tested at 1280×720. The PowerShell helper tools send window messages to a selected game process; they do not move the physical mouse.
 
-```powershell
-$ctl = 'Z:\repos\forager-coop\tools\gametest\gamectl.ps1'
-& $ctl -GamePid <pid> -Click '641,60' -HoldMs 150   # клик
-& $ctl -GamePid <pid> -Key Esc                      # клавиша (Enter, Esc, Back, T, ...)
-& $ctl -GamePid <pid> -Text '/give stone 50'        # ввод текста
-& $ctl -GamePid <pid> -Shot name                    # скриншот -> tools/gametest/shots/name.png
-```
+## Start a host and guest
 
-Логи: `Z:\SteamLibrary\steamapps\common\Forager\coop_native_<pid>.log`.
-**Не трогать** нижний сейв в списке (настоящий мир пользователя, 65 уровень).
+1. Start Forager on both PCs.
+2. On the host, open COOP and create a session.
+3. On the guest, join through the Steam invite or the configured direct/LAN option.
+4. Confirm that both players can see and move, the player count is correct, and the host log records the guest's reserved name.
+5. Open the guest's inventory and make a small character change. Use Save and exit to confirm the host receives the latest character.
 
-## 1. Запуск хоста и гостя
+## Shared-world interactions
 
-```powershell
-& 'Z:\repos\forager-coop\tools\gametest\coopflow.ps1' -GodMode -GuestName 'Builder' [-HostSlotRow 1] `
-    [-HostEnv @{...}] [-GuestEnv @{...}]
-```
-Печатает `HOST=<pid> GUEST=<pid>`. Внутри: главное меню → COOP (1060,335) → у хоста CREATE (993,114) →
-строка сейва (1000, 38+100·row); у гостя NAME (700,530) → Back×20 → имя → Enter → JOIN первого сервера
-(995,205). Готово, когда в логе гостя `puppet: objPlayer`.
+- Break a resource as the host and as the guest. Confirm the object disappears for both and the drop/XP is credited to the player who made the final hit.
+- Place and remove floors, roads, rails, fences, and different wall variants. Confirm tilemaps and structure variants match on both screens.
+- Open a station or storage container on one client, then try to open it on the other. Confirm host arbitration prevents simultaneous ownership and contents are not overwritten.
+- Craft at a station, then walk outside its active camera area. Confirm the station remains reserved while its craft is in progress.
+- Use a bank, museum donation, quest interaction, display case, puzzle, and land purchase. Confirm shared state propagates to all participants.
+- Open keyless treasure chests. For group key chests, contribute keys from each logical participant and confirm the same reward or exact refund is applied once.
 
-Чистый мир (так тестировать каждую новую фичу): удалить тестовые `saveData*` (кроме `saveData0` — настоящий
-мир пользователя, 65 уровень) и запустить `coopflow.ps1 -NewWorld ...`: CREATE → «+» (под сейвами, y = 140 + 100 × число
-сейвов) → Classic (165,370) → PLAY (650,575).
+## Join and reconnect
 
-## 2. Выдать себе ресурсы (консоль)
+1. Join a guest after the host has already entered a dungeon or Void run. Confirm the guest receives the current character, world snapshot, shared place, and run state.
+2. Disconnect and rejoin the guest within the reconnect hold. Confirm its puppet, name, station/storage state, and chest contribution are retained.
+3. Restart the guest process and rejoin using the same Steam account. Confirm the host repeats the full character/world handshake even when the remembered PeerId is reused.
+4. Disconnect a guest, move the host to another room/place, then reconnect. The guest must receive the host's current place even when its local room value appears unchanged.
+5. Have the host choose Save and exit. Confirm a clean goodbye ends reconnect attempts on the guest.
 
-`T` → `/give stone 50` → `Enter`. Работает и у гостя. Не копать руками.
+## UI and player-specific state
 
-## 3. Меню игрока
+- Open the skill tree on either player while the other keeps moving. Confirm the world remains active and the mouse cursor is visible.
+- Buy a shared skill from one player. Confirm the unlock appears for both, while each player keeps their own point balance.
+- Equip cosmetics, gear, amulets, buffs, and familiars on each player. Confirm they appear on the correct owner and guest-specific effects are calculated from that player's state.
+- Summon an enemy or boss with a sigil or scroll. Confirm the host creates the authoritative enemy and both clients see it.
+- Fire arrows, bombs, and other projectiles. Confirm visual replicas appear for other players while damage and loot remain host-authoritative.
 
-`Esc` открывает. Вкладки по y=60: GEAR x=457, ITEMS 549, BUILD 641, затем 733, 825.
-- GEAR → SKILLS (540,172) — дерево навыков (выход — `Esc`; проверено два входа/выхода подряд).
+## Debug and regression scripts
 
-## 4. Постройка через меню (проверено 2026-10-17)
+Scripts in tools/gametest can start game processes, send window input, capture screenshots, and inspect debug endpoints. Use the script's built-in help to see the current parameter names. Debug environment variables are documented alongside their owning module; do not assume an old variable remains supported.
 
-1. Ресурсы: `/give stone 50` (печке хватает камня).
-2. `Esc` → BUILD (641,60) → INDUSTRIAL (1135,58). Категории: INDUSTRIAL 58, FARMING 148,
-   ECONOMIC 238, MAGICAL 328 (x=1135).
-3. FURNACE (1135,128); FORGE 183, SEWING STATION 238.
-4. Режим размещения: призрак идёт за курсором, **камера сдвигается за курсором** — после каждого клика
-   кадр другой. Красный призрак = нельзя (вода, игроки). Кликать на траву рядом с игроком, затем делать
-   скриншот и при необходимости повторять.
-5. `Esc` — выход из режима размещения.
+The standalone chat_test and trade_test programs are run by CI. They test deterministic protocol/chat and trade journal behavior without launching Forager.
 
-Ожидание: гость `sync: built object 109 at (x, y), sent to the host`, хост
-`sync: guest built object 109 at (x, y) -> <id>`; печь видна на обоих экранах.
+## Evidence to collect
 
-## 5. Общий сундук через интерфейс (проверено 2026-10-17)
+For any failure, keep:
+- The exact DLL/Workshop build and protocol version.
+- The host and every guest's coop_native log.
+- The game's error.log if there was a GameMaker error.
+- A short reproduction sequence and whether the host or guest disconnected first.
+- Screenshots or a short screen recording where visual state differs.
 
-1. Сундук без навыка: у **хоста** `T` → `/spawn objVault` → `Enter` — появляется рядом с хостом и через
-   синхронизацию у гостя. (`/spawn` у гостя создаст только локальный сундук.) Есть ещё `/gml`, `/goto`,
-   `/cheats` — см. `decompiled/code/scripts/ForagerCommandsInit.c`.
-2. Навести курсор на сундук (клик без удержания: `-Click 'x,y' -HoldMs 0`) — появится подсказка **E**.
-   Обычный клик бьёт сундук киркой. Камера едет за курсором, поэтому целиться ближе к центру экрана.
-3. `E` — открыть. Сверху инвентарь (первая ячейка (90,190)), справа ячейки сундука (первая (930,195)).
-   ЛКМ — переложить одну штуку (ПКМ — все, gamectl пока не умеет).
-4. `Esc` — закрыть; содержимое уходит напарнику.
-
-Ожидание: у закрывшего `storage: chest <id> (object 114) sent`, у напарника
-`storage: chest <id> updated from the peer …, first cell: item 1 xN` (1 — камень). Пока сундук открыт у
-одного, у другого `E` не открывает и в логе `storage: chest <id> is open by the other player`.
-
-## 6. Выход гостя в меню и повторный вход (проверено 2026-10-19)
-
-1. У гостя `Esc` → последняя вкладка (825,60) → **SAVE AND EXIT TO MENU** (930,505).
-2. Через ~10 с главное меню: COOP (1060,335) → JOIN (995,205).
-
-Ожидание: гость `session: left the host's world; can join again`, затем снова `session: joining`,
-`character: own character restored`, `puppet: objPlayer`; хост `session: peer gone`, затем
-`net: guest connected`, снимок мира и новый `puppet: objPlayer`.
-
-## 7. Вкладка BUY LAND (покупка островов)
-
-`Esc` → (735,60). Таблички продажи (`objPurchaseLand`) существуют только пока вкладка открыта. Осторожно:
-второй клик по вкладке может попасть по участку и купить его (так хост купил остров 2026-10-18).
-
-## Готовые прогоны (2026-10-19)
-
-- `regress.ps1` — **общая регрессия на чистом мире**: удары по врагам, постройка, сундук, крафт в инвентарь, общие
-  монеты, прогресс, время суток; печатает PASS/FAIL. Перед запуском удалить тестовые сейвы (кроме `saveData0`).
-- `culltest.ps1 [-Object 85] [-GuestName X]` — `COOP_DEBUG_CULLTEST`, печатает разницу списков объектов хоста и гостя
-  в начале и в конце (пусто = совпали).
-- `rejoin.ps1` — гость выходит в меню и снова JOIN; `hostleave.ps1` — хост выходит в меню (гость должен
-  последовать), потом CREATE/JOIN заново. Печатают строки логов обеих сторон.
-- `python -I cinder.py <файл.cin>` — распаковать сейв (`Zones/*.cin`, `Data.cin`) и посчитать объекты по именам.
-
-## 8. Отладочные переменные окружения (через `-HostEnv` / `-GuestEnv`)
-
-| Переменная | Что делает |
-|---|---|
-| `COOP_DEBUG_GODMODE=1` (`-GodMode`) | бессмертие |
-| `COOP_DEBUG_AUTOHIT=1` | гость бьёт ближайшего врага раз в 2 с |
-| `COOP_DEBUG_AUTOHIT=84` | …или ближайший объект с этим индексом (84 — камни) |
-| `COOP_DEBUG_BUILD=<object>` | гость ставит постройку без меню (109 — печь) |
-| `COOP_DEBUG_STORAGE=1` | гость открывает ближайший сундук, кладёт предмет #1 ×5, закрывает |
-| `COOP_DEBUG_BUYLAND=1` | (хост) покупка острова ближайшей таблички через ~7 с; `=<секунды>` — позже. Таблички есть только при открытой вкладке BUY LAND (Esc → (735,60)) |
-| `COOP_DEBUG_ENEMY=<object>` | хост спавнит врага рядом с гостем (26 — слайм) |
-| `COOP_DEBUG_CLOCK=<таймер>` (хост) | хост один раз ставит свои часы суток; гость следует (`clock: light state` в логе гостя) |
-| `COOP_DEBUG_UNLOCKS=1` (хост) | хост сообщает гостю, что открыты все постройки (сам хост не меняется; у гостя разблокировки сохранятся в персонаже) |
-| `COOP_DEBUG_CRAFTDROP=<item>` (гость) | через ~5 с у гостя появляется дроп «как из крафта» — должен сразу оказаться в инвентаре |
-| `COOP_DEBUG_COINS=<сумма>` (любой) | через ~5 с прибавляет монеты этой стороне, как заработанные (в новом мире для консоли нужен `-Cheats`) |
-| `COOP_DEBUG_CHEATS=1` (`coopflow -Cheats`) | включает читы мира (`global.cheatsEnabled`) — в новом мире без них не работают `/give`, `/spawn` |
-| `COOP_DEBUG_LANDFILL=1` (любой) | через ~5 с засыпает ближайшую воду; у напарника в логе `the peer's landfill ... water there now: 0` |
-| `COOP_DEBUG_MUSEUM=<item>` (любой) | через ~5 с добавляет предмет в список музея; у напарника `progress: museum updated from the peer` |
-| `COOP_DEBUG_QUEST=1\|<секунды>` (любой) | «трогает» первого NPC (NPCSetState + hasSpoken) через ~8 с или позже; у напарника `quests: NPC ... now` |
-| `COOP_DEBUG_PROTOCOL=<n>` (любой) | сторона притворяется версией протокола n: у обоих окно-предупреждение (MessageBox, PrintWindow его не видит), игра продолжается |
-| `COOP_DEBUG_STATION=<секунды>` (любой) | в это время открывает меню ближайшего станка (Other_11); у напарника станок становится занятым |
-| `COOP_DEBUG_DUNGEON=1` (любой) | через ~5 с пытается войти в `rmAncientTomb` — должно быть отклонено (`not entering room 14`) |
-| `COOP_DEBUG_XP=<n>` (хост) | раз в ~10 с даёт хосту n опыта: повышения уровня у обоих (`shared progress: level`, у гостя `skills: level N - K points earned`) |
-| `COOP_DEBUG_SKILLTREE=<с>` (любой) | через столько секунд открывает дерево навыков (в сессии — поверх мира), через 30 с закрывает; пока открыто — раз в 2 с строка `skilltab: 64 skills: N available, M learned ...; points P`. Сценарий целиком: `tools/gametest/skilltree.ps1 [-OnGuest] [-Shot]` (покупка удержанием мыши, выход Esc) |
-| `COOP_ROOM_SKILLTREE=1` | старое дерево — комнатой `rmSkillGrid` (мир у всех стоит, пока игрок в нём) |
-| `COOP_DEBUG_PORT=1` (любой) | порт запросов к живой игре (127.0.0.1, порт — в логе `debugport: listening on ...`). Клиент: `tools/gametest/query.ps1 -GamePid <pid> 'player' 'count 109' 'at 109 672 640' 'list 84 672 672 150' 'var <id> 0x603' 'global 0x601' 'call instance_number 80'` — ответ строкой на команду (список команд — `native/src/debugport.h`). Проверять состояние так, а не скриншотами: например, двойники — `at <объект> x y` у гостя больше 1 |
-| `COOP_DEBUG_HOST_SLOT=<n>` (хост; `coopflow -HostSlot <n>`) | CREATE сразу грузит слот `saveData<n>`, без экрана сейвов (строки в нём переезжают после каждой игры — тест не может на них полагаться) |
-| `COOP_DEBUG_CRAFT_COUNT=<n>`, `COOP_DEBUG_STATION_OBJECT=<объект>` | к `COOP_DEBUG_CRAFT`: сколько штук и у какого вида станков (ближайший `parStructure` может оказаться сундуком) |
-
-**Общая пара игр** (`session.ps1`): хост и гость запускаются один раз (с портом запросов) и переиспользуются
-проверками — проверка после первой идёт секунды, а не минуту. Заново пара запускается, только если проверка сама
-просит (`-Restart`, другой слот мира) или игра закрылась. Пересобранная DLL пару не перезапускает: `session.ps1`
-предупреждает (`Stale`), проверке нового кода нужен `-Restart`. Общие функции проверок — `lib.ps1` (`Ask`, `Check`,
-`Npc`). На общей паре: `quests.ps1`, `traps.ps1`; проверки, которым нужны переменные при старте игры (`COOP_DEBUG_*`),
-запускают свои игры.
-
-Сценарии-проверки (PASS/FAIL), все через порт запросов: `doubles.ps1` (двойники после перезагрузки мира хоста), `costumes.ps1` (костюмы), `savedcraft.ps1` (крафт из сейва хоста не уходит гостю), `traps.ps1` (ловушки хоста: сбор гостем, улов хоста у гостя), `banks.ps1` (банки хоста: копит только хост, сбор гостем один раз; слот 5, банк ставится сам), `quests.ps1` (квест NPC, тронутый гостем, у хоста — даже когда NPC далеко), `skilltree.ps1` (покупка в дереве в мире). `doubles`/`savedcraft`/`traps`/`quests` ждут мир с постройками у старта в слоте 4 (`-HostSlot`): например, копию сыгранного мира. Установка DLL перед прогоном — `install.ps1` (ждёт, пока закрывающаяся игра отпустит файл).
-| `COOP_DEBUG_SKILL=<n>` (любой) | через ~10 с отмечает навык n изученным, как покупка (без её эффектов); `=avail<k>` — k-й доступный, ещё не изученный навык. Дерево уходит остальным (`skills: sent the tree` / `the shared tree: newly learned here`). Проверка — `sharedskills.ps1` |
-| `COOP_DEBUG_DESYNC=1` (оба) | через ~8 с хост тихо убирает у себя 3 ближайших к гостю объекта, гость — следующие 3: сверка (`reconcile:`) должна убрать у гостя лишние и вернуть недостающие за ~10 с |
-| `COOP_DEBUG_CHEST=1` (любой) | через ~10 с открывает ближайший `objTreasureChest` (хост ставит его консолью `/spawn objTreasureChest`); у другой стороны копия убирается (`chests: the other player opened ... removed here`) |
-| `COOP_DEBUG_ROOM=<комната>` (любой) | через ~8 с уходит в эту комнату (24 — музей), через ~10 с возвращается в мир; пока его нет, синхронизация у него стоит (`session: left the world room`) |
-| `COOP_DEBUG_CRAFT=<предмет>` (любой) | через ~12 с запускает крафт 3 штук предмета на ближайшем станке (`crafting = [предмет, 3]`) и раз в 2 с пишет его состояние; `COOP_DEBUG_CRAFTWATCH=1` — только писать состояние ближайшего станка (у напарника: копия идёт вместе с ним, `showing the other player's craft`) |
-| `COOP_DEBUG_CULLTEST=1` (обоим) | уничтожение объектов, усыплённых у гостя: обе стороны пишут в лог список камней, хост уничтожает дальние, обе пишут список снова — списки должны совпасть (`=85` — деревья) |
-
-## Сверка мира, мутанты, ускорение (2026-10-23)
-
-- `world-diff.ps1 -HostPid h -GuestPid g [-Settle 3]` — **весь мир хоста против мира гостя** (команда порта `dump`:
-  каждый объект `parObject`/`parHerb`/мост, спящие тоже; без сундуков-сокровищ, интерьеров и того, что ездит). PASS,
-  если совпадает (тот же вид в пределах 4 px), иначе FAIL и список «только у хоста / только у гостя». Хорошо ставить в
-  конец любой проверки. Во время игры то же самое раз в 30 с делает сама DLL: строки `worldcheck:` в логе гостя
-  (пишутся только расхождения, видные две проверки подряд).
-- **Мутационные близнецы:** `COOP_DEBUG_MUTANT=<имя>[,<имя>]` возвращает исправленный баг (список — `native/src/mutant.h`:
-  `skills`, `chests`, `savelists`, `wake`, `modes`). `mutants.ps1 [-Only chests,skills]` гоняет каждую проверку как есть
-  (должна пройти) и с её мутантом (должна упасть) и печатает таблицу; «PASSES (test is blind)» — тест ничего не
-  проверяет. Проверки: `chests.ps1`, `sharedskills.ps1`, `savelists.ps1`, `sleeplists.ps1`, `modes.ps1` и
-  `worlddiff-selfcheck.ps1` (сверка мира ловит объект, сделанный только у гостя). Запуск пары с переменными —
-  `StartPair` в `lib.ps1`; `Done` в конце даёт код выхода 1 при любом FAIL.
-- `COOP_DEBUG_SPEED=<n>` (обеим играм) — игра в n раз быстрее (`game_set_speed`): рост, ловушки, сутки за время теста.
-- Порт запросов отвечает и в меню (`player` там — объект меню).
-
-## Ещё не записано
-
-- Покупка острова через BUY LAND (проверял пользователь — координаты не записаны).
+Do not label a scenario live-game verified based only on compilation, a local harness, or two game processes on one PC. Real Steam/network tests are needed for timing, reconnect, and multi-PC behavior.
