@@ -9,7 +9,7 @@ CI, only on two real PCs in the game.
 | Timer | Value | Where | What it decides |
 |---|---|---|---|
 | Steam send retry | 100 × 50 ms = **5 s** | `net.cpp` `Write` | A refused P2P packet is retried this long before the link is given up |
-| Offline grace | ~**10 s** (`kOfflineGraceSteps` 600) | `session.cpp` | How long the guest keeps replicas, puppets, chest ids and stations while `IsConnected()` is false |
+| Offline grace | ~**30 s** (`kOfflineGraceSteps` 1800) | `session.cpp` | How long the guest keeps replicas, puppets, pending chest contributions and stations while `IsConnected()` is false |
 | Guest give-up | ~**30 s** (`kGuestGiveUpSteps` 1800) | `session.cpp` | After this the guest goes back to the main menu |
 | Steam silence | **30 s** | `net.cpp` `CheckSteamLinks` | A Steam link with nothing heard this long is closed |
 | Steam greeting | **20 s** | `net.cpp` `kGreetMs` | A link that never greets is closed |
