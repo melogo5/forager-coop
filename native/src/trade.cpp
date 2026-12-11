@@ -527,7 +527,7 @@ void Reset() {
     installedTransactions.clear();
     pendingDecisions.clear();
     saveFence.clear();
-    guestInstalledPending = LoadGuestPending();
+    guestInstalledPending = Host() ? 0 : LoadGuestPending();
     guestInstalledPartner = 0;
     guestInstalledSteps = decisionRetrySteps = 0;
     ReleaseScratch();
