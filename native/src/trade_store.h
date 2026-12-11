@@ -18,4 +18,6 @@ struct Image {
 bool CommitImages(const std::filesystem::path& guests, const std::array<Image, 2>& images);
 bool RestoreHostImage(const std::filesystem::path& guests);
 bool InstallImages(const std::filesystem::path& guests);
+// Quarantines a readable but invalid journal; false means there was no safe quarantine to perform.
+bool QuarantineInvalidJournal(const std::filesystem::path& guests);
 }  // namespace coop::trade
