@@ -448,6 +448,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
                 familiars::HostOnGuest(character::HostGuestName(message.from), message.from);
                 world::HostRequestSnapshot(localPlayer, message.from);
                 dungeons::HostAnnounceTo(localPlayer, message.from, dungeons::SharedRoom(localPlayer));
+                chests::OnPeerJoined(message.from);
                 trade::PeerJoined(message.from);
             }
             continue;
