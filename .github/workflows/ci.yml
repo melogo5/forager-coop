@@ -20,13 +20,37 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Verify macOS source list
+        shell: pwsh
+        run: python tools\verify-build-mac-sources.py
+
       - name: Build version.dll
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File native\build.ps1 -Version "ci-${{ github.sha }}"
 
-      - name: Build Workshop package
+      - name: Build Workshop package and companion
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File mods\ForagerCoop\build.ps1 -Version "ci-${{ github.sha }}"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Run standalone regression tests (assertions enabled)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $chat = Join-Path $env:RUNNER_TEMP 'chat_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\chat_test.cpp native\src\chat.cpp /Fe:$chat
+          if ($LASTEXITCODE -ne 0) { throw 'chat_test compilation failed' }
+          & $chat
+          if ($LASTEXITCODE -ne 0) { throw 'chat_test failed' }
+
+          $trade = Join-Path $env:RUNNER_TEMP 'trade_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\trade_test.cpp native\src\trade_store.cpp native\src\files.cpp /Fe:$trade
+          if ($LASTEXITCODE -ne 0) { throw 'trade_test compilation failed' }
+          & $trade
+          if ($LASTEXITCODE -ne 0) { throw 'trade_test failed' }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -38,4 +62,10 @@ jobs:
         with:
           name: workshop
           path: mods/ForagerCoop/build/ForagerCoop-Workshop-*.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-companion
+          path: mods/ForagerCoop/build/ForagerCoopChat.zip
           if-no-files-found: error
