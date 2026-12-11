@@ -1,76 +1,27 @@
-# Steam-приглашения — можно ли и как
+# Steam invitations and networking
 
-Задача из QUESTIONS.md (2026-10-19): вместо IP / LAN / Hamachi — «пригласить друга через Steam», как в коопе на
-Modding API, который видел пользователь.
+## Steam integration
 
-## Ответ: можно
+Forager loads steam_api.dll and initializes Steamworks. The mod uses the game's existing Steam client rather than introducing a second Steam runtime. The integration uses Steam friends, matchmaking/lobbies, overlay invitations, callbacks, and Steam P2P networking.
 
-Игра уже грузит и инициализирует `steam_api.dll` (Steamworks SDK ~1.41: `SteamClient017`, `SteamUser019`; сама
-игра пользуется только достижениями, таблицами рекордов, мастерской и облаком). Наш `version.dll` может вызывать
-её плоский API напрямую — всё нужное в экспорте есть: лобби (`ISteamMatchmaking`), P2P-сеть (`ISteamNetworking`:
-`SendP2PPacket`/`ReadP2PPacket`/`AcceptP2PSessionWithUser`), окно приглашения (`ActivateGameOverlayInviteDialog`),
-Rich Presence, регистрация колбэков (`SteamAPI_RegisterCallback`/`RegisterCallResult`).
+The early probe confirmed that the Steam friends and matchmaking interfaces could be obtained, the player's name could be read, a friends-only four-player lobby could be created, lobby data could be written, and the Steam invite overlay could be displayed. Those checks established API availability; they did not prove two-account networking.
 
-Проверено пробником (`native/src/steam.cpp`, `COOP_DEBUG_STEAM=1`, 2026-10-20), в запущенной игре:
-- интерфейсы `SteamFriends015` и `SteamMatchMaking009` получены, имя игрока читается;
-- игра сама вызывает `SteamAPI_RunCallbacks` каждый кадр (300 из 300 шагов) — колбэки приходят в игровом потоке,
-  отдельный цикл не нужен;
-- лобби «только для друзей» на 4 места создаётся (~0,4 с, `k_EResultOK`), данные лобби записываются;
-- оверлей Steam открывает «Выберите, кого пригласить» поверх Forager.
+## Session flow
 
-Не проверено (нужны два аккаунта Steam на двух ПК): приход приглашения другу, вход в лобби, P2P-соединение.
+1. The host creates a co-op session and the Steam lobby for up to four players.
+2. The host opens the Steam invite overlay or invites a friend from the friends list.
+3. The guest accepts the invitation and joins the host's lobby.
+4. The host and guest establish the co-op transport and validate the network protocol version.
+5. The host sends the guest's stored character and the current world snapshot. The guest then receives the current shared place and any pending recovery state.
 
-## Как будет работать
+Guests connect to the host only. Shared guest state is relayed by the host; guests do not form a full peer mesh.
 
-1. **Хост** нажимает CREATE (как сейчас). Дополнительно создаётся лобби Steam «только для друзей» на 4 места; в
-   данных лобби — версия протокола и имя мира; Rich Presence `connect` = `+connect_lobby <id>` (тогда в списке
-   друзей у хоста появляется «Присоединиться к игре»).
-2. **Пригласить**: кнопка INVITE (на экране COOP и клавиша в мире) открывает окно приглашения Steam; также работает
-   стандартное «Пригласить в игру» из списка друзей в оверлее.
-3. **Гость** нажимает «Присоединиться» в приглашении:
-   - игра запущена — приходит `GameLobbyJoinRequested_t` → `JoinLobby` → `LobbyEnter_t` → владелец лобби = хост;
-   - игра не запущена — Steam запускает её с `+connect_lobby <id>` → после главного меню то же самое.
-   Дальше — обычный вход гостя (персонаж, снимок мира…), только соединение идёт через Steam.
-4. **Соединение** — Steam P2P (`ISteamNetworking`, надёжный канал, ретрансляция Steam): **без IP, проброса портов
-   и Hamachi**. В `net` — второй транспорт рядом с TCP: соединение знает, чем оно сделано (сокет или SteamID);
-   кадры те же (`[u32 size][body]`), режутся на куски ≤ 1 МБ (предел надёжного P2P-пакета) и склеиваются потоком.
-   Хост принимает P2P-сессию только от участников своего лобби. LAN/IP остаются как есть: в одной сессии могут быть
-   гости и по TCP, и через Steam.
+## Compatibility
 
-Альтернатива попроще — Steam только как «доска объявлений» (в лобби лежит IP хоста, соединение по TCP) — почти ничего
-не даёт: другу всё равно нужен доступный IP (Hamachi).
+All participants must use the same protocol version. A protocol mismatch is rejected rather than allowing peers with different message layouts to corrupt session state.
 
-## Объём и риски
+A clean host goodbye is different from a network dropout. A clean goodbye clears the guest's join target so the guest does not spend the reconnect window attempting to reopen a link to a host that has intentionally left.
 
-- Модуль `steam` (лобби, приглашения, колбэки, `+connect_lobby`) — ~250 строк; Steam-транспорт в `net` — ~250;
-  кнопка INVITE и клавиша в мире — немного. Пробник уже даёт основу (вызовы API, объект колбэка как `CCallbackBase`).
-- `ISteamNetworking` в новых SDK помечен устаревшим, но в этой `steam_api.dll` другого нет и он работает (сервера
-  Steam его поддерживают); заменять DLL игры на новую не нужно.
-- Лобби и P2P работают для любого appid (Forager 751780) без настроек в Steamworks.
-- **Тестировать автоматически на одном ПК нельзя**: P2P с самим собой невозможен, нужен второй аккаунт Steam на
-  втором ПК — финальная проверка за пользователем (с другом). Логи с обеих сторон покажут, где споткнулось.
-- Оверлей Steam должен быть включён у игроков (по умолчанию включён).
+## Verification boundary
 
-## Сделано (2026-10-20)
-
-Как пользоваться:
-- **Хост** нажимает CREATE, как обычно. Если Steam запущен, вместе с сервером открывается лобби «только для друзей»
-  на 4 места, а в мире над хостом появляется подсказка «F2: invite Steam friends». **F2** открывает окно приглашения
-  Steam. Ещё можно пригласить из списка друзей в оверлее (Shift+Tab), а друзья видят у хоста «Присоединиться к игре».
-- **Друг** нажимает «Принять» / «Присоединиться» в Steam. Если Forager уже открыт (в главном меню), он сразу входит в
-  мир хоста; если нет — Steam запускает игру, и вход начинается сам. Имя для персонажа — то, что вписано в поле NAME
-  экрана COOP в последний раз (или имя компьютера).
-- LAN, IP и Radmin/Hamachi работают как раньше; в одной игре могут быть гости и так, и через Steam.
-
-Устройство: `native/src/steam.cpp` (лобби, приглашения, `+connect_lobby`, принятие P2P только от участников нашего
-лобби, отправка/приём P2P-пакетов), `native/src/net.cpp` (Steam-соединения рядом с TCP: кадры режутся на пакеты по
-512 КБ и склеиваются, отдельный поток приёма, кадр «закрываю» при выходе, проверка живости сессии), `session.cpp`
-(лобби при хостинге, `JoinSteam`, F2), `menu.cpp` (вход по приглашению из главного меню).
-
-Проверено на одном ПК: вдвоём по TCP — `regress.ps1` без единого FAIL (хост при этом создаёт лобби и слушает Steam);
-в логе хоста — свой Steam ID в верном формате, лобби создано. **Не проверено**: само соединение двух аккаунтов через
-Steam — нужен друг на втором ПК. Что смотреть в логах `coop_native_<pid>.log`, если не заработает:
-- у хоста: `steam: hosting in lobby …`, затем `steam: P2P request from … - accepted`, затем `net: guest N connected
-  through Steam`;
-- у гостя: `steam: invite accepted - lobby …` (или `started by an invite`), `steam: in lobby …, host …`,
-  `session: joining Steam account …`, затем как при обычном входе (`character: host answered`, `world: received`).
+The historical integration checks included lobby creation and overlay behavior. They are not proof of reliable multi-PC P2P behavior. Current live tests should cover invite acceptance, host exit, guest clean exit, Steam link loss, fresh-process rejoin, and a guest reconnecting after the host has changed rooms. See TEST-DROPOUT.md.
