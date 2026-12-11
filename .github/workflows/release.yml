@@ -55,6 +55,12 @@ jobs:
           name: workshop
           path: mods/ForagerCoop/build/ForagerCoop-Workshop-*.zip
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chat-companion
+          path: mods/ForagerCoop/build/ForagerCoopChat.zip
+          if-no-files-found: error
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -76,6 +82,7 @@ jobs:
           2. In the game: **MODDING** → enable **ForagerCoop** → **COMPILE**.
           3. Wait for the notice *Ready! Close and reopen Forager from Steam* at the top of the screen.
           4. Close the game and start it again from Steam. The main menu gets a **COOP** item.
+          5. Download `ForagerCoopChat.zip`, extract it into `%LOCALAPPDATA%\\Forager\\mods\\`, then enable **ForagerCoopChat** in MODDING and select **COMPILE**.
 
           After a mod update the notice appears again: restart the game once more.
           To turn the co-op off, unsubscribe from the mod.
@@ -93,4 +100,4 @@ jobs:
           $notes | Set-Content "$env:RUNNER_TEMP/notes.md" -Encoding utf8
           $flags = @('--notes-file', "$env:RUNNER_TEMP/notes.md", '--title', $env:TAG)
           if ($env:TAG.Contains('-')) { $flags += '--prerelease' }
-          gh release create $env:TAG native/build/version.dll "mods/ForagerCoop/build/ForagerCoop-Workshop-$env:TAG.zip" @flags
+          gh release create $env:TAG native/build/version.dll "mods/ForagerCoop/build/ForagerCoop-Workshop-$env:TAG.zip" mods/ForagerCoop/build/ForagerCoopChat.zip @flags
