@@ -737,11 +737,11 @@ bool Input(yyc::CInstance* p) {
             return true;
         }
         confirmed = true;
-        status = "Bereit - wartet";
+        status = "ready - waiting";
         Send({view.id, Confirm, view.partner, view.give}, p);
     } else if (activate && !submitted && !abandonPending && ValidOffer(draft) && Present(selected)) {
         submitted = true;
-        status = "Wartet auf Partner";
+        status = "waiting for partner";
         Send({view.id, giftMode ? GiftItem : OfferItem, selected, draft}, p);
     }
     return true;
@@ -769,16 +769,16 @@ void Draw(yyc::CInstance* p) {
     gui::Fill(l.Box(3, 4, 299, 304), 0, 0.48);
     gui::Fill(l.Box(0, 0, 296, 300), shell);
     gui::Frame(l.Box(0, 0, 296, 300), mint);
-    text(14, 24, giftMode ? "Item senden" : "trade", mint, 1.3);
+    text(14, 24, giftMode ? "send item" : "trade", mint, 1.3);
     text(260, 24, "x", gui::kWhite, 1.2);
     const Offer own = view.id ? view.give : draft;
     const std::string rows[] = {
-        "Partner   " + partnerName,
+        "partner   " + partnerName,
         ValidOffer(own)
             ? "slot " + std::to_string(own.stack.slot + 1) + "   Item #" + std::to_string(own.stack.item)
             : (view.id && giftMode ? "incoming gift" : "no stack"),
         "amount   " + std::to_string(own.amount) + " / " + std::to_string(own.stack.count),
-        confirmed               ? "Bereit"
+        confirmed               ? "ready"
         : view.status == Review ? "confirm"
         : giftMode              ? "send"
                                 : "offer"};
