@@ -52,6 +52,25 @@ void Journal() {
     assert(!CommitImages(guests, pair));
     pair[0] = {"sam.cin", Bytes{1, 2, 3}};
     assert(!CommitImages(guests, pair));
+
+    // A readable but corrupt transaction journal is quarantined without touching the existing save slot.
+    const auto corruptGuests = dir / "corrupt" / "coop_guests";
+    fs::create_directories(corruptGuests);
+    {
+        std::ofstream bad(corruptGuests / "trade.pending", std::ios::binary);
+        bad << "not a valid trade journal";
+        std::ofstream save(corruptGuests.parent_path() / "Data.cin", std::ios::binary);
+        save << "safe";
+    }
+    assert(QuarantineInvalidJournal(corruptGuests));
+    assert(!fs::exists(corruptGuests / "trade.pending"));
+    bool quarantined = false;
+    for (const auto& entry : fs::directory_iterator(corruptGuests)) {
+        if (entry.path().filename().string().find("trade.pending.corrupt-") == 0) quarantined = true;
+    }
+    assert(quarantined);
+    assert(Read(corruptGuests.parent_path() / "Data.cin") == Bytes({'s', 'a', 'f', 'e'}));
+    assert(!QuarantineInvalidJournal(corruptGuests));
     fs::remove_all(dir);
 }
 
