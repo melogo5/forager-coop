@@ -63,7 +63,7 @@ void Journal() {
     protectedPair[1].transactionId = 77;
     assert(CommitImages(fencedGuests, protectedPair));
     assert(InstallImages(fencedGuests));
-    const Bytes fenceBytes = Read(fencedGuests / "trade-fence-42.bin");
+    const Bytes fenceBytes = Read(fencedGuests / "trade-fence-alex.bin");
     assert(fenceBytes.size() == sizeof(uint32_t));
     uint32_t fenceId = 0;
     memcpy(&fenceId, fenceBytes.data(), sizeof(fenceId));
