@@ -17,7 +17,7 @@ CI, only on two real PCs in the game.
 | Keepalive ping | **1 s** | `net.cpp` `kPingEveryMs` | Pings down each Steam link; also marks the link as heard |
 | TCP connect timeout | **3 s** | `net.cpp` `kConnectMs` | A join gives up on an unreachable host and retries every 1 s |
 | Peer id memory | **30 s** | `net.cpp` `kPeerIdMemoryMs` | Host: a guest that dropped keeps its peer id for a reconnect |
-| Peer state hold | ~**10 s** | `session.cpp` `kPeerLeftGraceSteps` | Host: the peer's puppet, stations and chest keys wait for it |
+| Peer state hold | ~**30 s** (`kPeerLeftGraceSteps` 1800) | `session.cpp` | Host: the peer's puppet, stations and chest keys are retained for the reconnect window |
 | LAN announce | 2 Hz | `session.cpp` | Not gameplay traffic |
 
 Gameplay traffic is TCP (`7790`) or Steam P2P. UDP (`7791`) is only the LAN announcement, so a packet loss test
@@ -134,7 +134,7 @@ These are open questions, not known answers:
 
 - Does the reconnecting guest really keep its puppet, stations and chest keys? The host now remembers the peer id
   for 30 s and holds the peer's state for ~10 s, so a 6–9 s dropout should end with no `player N left` at all.
-  Watch for the hold expiring before the guest's frames arrive, and for the host's ~10 s hold and the guest's own
+  Watch for the hold expiring before the guest's frames arrive, and for the host's ~30 s hold and the guest's own
   ~10 s grace (`peer gone`) expiring at nearly the same moment.
 - Which of the two reconnect shapes happens: the old Steam link survives (only the guest's sends failed) and the
   session resumes with no `connected through Steam` line, or the host's link died too and the remembered id makes
@@ -159,3 +159,20 @@ Notes: ___
 ```
 
 Attach both `coop_native_<pid>.log` files to the report; a verdict without the logs is not reproducible.
+
+
+## Additional recovery cases for the current review
+
+Run these after the basic dropout cases. They require a fresh test world and at least three players where indicated.
+
+| # | Scenario | Action | Expected result |
+|---|---|---|---|
+| D14 | Fresh-process rejoin | Crash the guest, restart Forager, and rejoin the same Steam host within the remembered-peer window. | The host sends the stored character and full world snapshot again. The guest reaches the host's current shared room and becomes playable. No stale handshake wait. |
+| D15 | Host room change during dropout | Disconnect one guest, move the host to another room/place, then reconnect the guest. | The returning guest receives the host's current place even if its local place value was unchanged. A manual request for the already-current place is acknowledged. |
+| D16 | New Void run | Enter the Void, return to the overworld, then use the portal for another run as a guest. | The guest resets the previous run state and asks to join the new run instead of sending a stale in-Void join request. |
+| D17 | Three-player chest | Have the host and one guest contribute keys, disconnect that guest, and let the third player approach the chest. Reconnect the contributor before the hold expires. | The chest does not open by silently reducing the requirement to the linked-player count. The guest receives the current key state and the eventual reward/refund exactly once. |
+| D18 | Chest reward while offline | Contribute a key, disconnect, and reconnect around the chest completion boundary. | A completed reward or exact refund is replayed after reconnect. Duplicate packets do not grant duplicate items. |
+| D19 | Trade commit interruption | Drop the guest connection immediately after the host commits the journal, then reconnect or restart the guest. | The committed decision is replayed; the older guest save is fenced; Installed is retried until acknowledged. Neither side freezes while waiting. |
+| D20 | Clean host exit | Have the host use Save and exit to menu while the guest is connected. | The guest receives the clean goodbye and stops reopening Steam links to the departed host. |
+
+The peer-state hold is measured in game steps, while the Steam peer-ID memory and silence checks use wall-clock time. Record actual timestamps from both logs; do not infer the precise expiration order from the requested Wi-Fi outage duration alone.
