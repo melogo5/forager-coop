@@ -408,7 +408,19 @@ bool Recover() {
 bool BeforeLoad() {
     const auto dir = Guests();
     if (dir.empty()) return true;
-    if (!InstallImages(dir) || !RestoreHostImage(dir)) return false;
+    if (!InstallImages(dir)) {
+        if (!QuarantineInvalidJournal(dir)) return false;
+        Log("trade: invalid trade journal quarantined; loading the untouched save slot");
+        std::thread([] {
+            MessageBoxW(nullptr,
+                        L"Forager co-op found an invalid interrupted-trade journal. The journal was moved to a "
+                        L".corrupt file and the existing save slot will be loaded. The trade was not applied.",
+                        L"Forager co-op - trade recovery", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        }).detach();
+        TrackHostSaves({});
+        return true;
+    }
+    if (!RestoreHostImage(dir)) return false;
     TrackHostSaves({});
     return true;
 }
