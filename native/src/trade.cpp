@@ -28,7 +28,7 @@ namespace {
 using Peer = net::PeerId;
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
-constexpr uint8_t kRequest = 115, kView = 116, kPrepared = 117, kDecision = 118;
+constexpr uint8_t kRequest = 115, kView = 116, kPrepared = 117, kDecision = 118, kInstalledAck = 123;
 enum Action : uint8_t { OfferItem, Confirm, Cancel, Installed, GiftItem };
 enum Status : uint8_t { Invited, Review, Prepare, Aborted, Busy, Completed, PartnerReady };
 
@@ -68,8 +68,30 @@ struct Pair {
     int Side(Peer who) const { return who == peer[0] ? 0 : who == peer[1] ? 1 : -1; }
 };
 Pair pair;
+struct HostBarrier {
+    bool active = false;
+    bool committed = false;
+    bool localExchanged = false;
+    uint32_t id = 0;
+    int local = -1;
+    std::array<Image, 2> images{};
+    Clock::time_point deadline{};
+};
+struct GuestBarrierState {
+    bool active = false;
+    View view{};
+    Bytes image;
+    Clock::time_point deadline{};
+};
+HostBarrier hostBarrier;
+GuestBarrierState guestBarrier;
 uint32_t serial = 0;
 std::map<Peer, uint32_t> saveFence;
+std::map<Peer, uint32_t> installedTransactions;
+std::map<Peer, Decision> pendingDecisions;
+unsigned guestInstalledSteps = 0, decisionRetrySteps = 0;
+uint32_t guestInstalledPending = 0;
+Peer guestInstalledPartner = 0;
 bool abandonPending = false, waitRelease = false;
 bool giftMode = false, dragging = false;
 bool open = false, submitted = false, confirmed = false;
@@ -145,82 +167,110 @@ void Finish(Status state, yyc::CInstance* p) {
     Notify(0, state, p);
     Notify(1, state, p);
     pair = {};
+    hostBarrier = {};
 }
-void RunBarrier(yyc::CInstance* p) {
-    std::array<Image, 2> images;
+
+void TryFinishHostCommit(yyc::CInstance* p) {
+    if (!hostBarrier.active || !hostBarrier.committed || !pair.id) return;
+    const auto dir = Guests();
+    if (!Recover()) {
+        status = "committed - recovering save files";
+        return;
+    }
+    if (hostBarrier.local >= 0 && !hostBarrier.localExchanged) {
+        if (!Exchange(p, pair.offer[hostBarrier.local], pair.offer[1 - hostBarrier.local])) {
+            Log("trade: committed images installed but host inventory could not be updated");
+            session::RejoinAfterTrade(p);
+            return;
+        }
+        TrackHostSaves(dir);
+        hostBarrier.localExchanged = true;
+    }
+
+    const Decision decision{hostBarrier.id, 1};
+    bool delivered = true;
+    for (const Peer peer : pair.peer) {
+        if (!peer) continue;
+        if (!net::SendTo(peer, kDecision, &decision, sizeof(decision))) {
+            pendingDecisions[peer] = decision;
+            delivered = false;
+        }
+    }
+    Log("trade: transaction %u committed%s", hostBarrier.id,
+        delivered ? "" : " - decision delivery will be retried");
+    hostBarrier = {};
+    pair = {};
+    ClearView(delivered ? "completed" : "committed - waiting for reconnect");
+}
+
+void CommitHostBarrier(yyc::CInstance* p) {
+    if (!hostBarrier.active || hostBarrier.committed || !pair.id ||
+        hostBarrier.images[0].bytes.empty() || hostBarrier.images[1].bytes.empty()) return;
+    const auto dir = Guests();
+    if (!CommitImages(dir, hostBarrier.images)) {
+        Log("trade: transaction %u could not write its durable journal", pair.id);
+        Finish(Aborted, p);
+        return;
+    }
+    hostBarrier.committed = true;
+    for (const Peer peer : pair.peer) if (peer) saveFence[peer] = pair.id;
+    // Installation and local inventory updates are retried from Tick if the filesystem is temporarily busy.
+    TryFinishHostCommit(p);
+}
+
+void StartHostBarrier(yyc::CInstance* p) {
+    hostBarrier = {};
+    hostBarrier.active = true;
+    hostBarrier.id = pair.id;
+    hostBarrier.local = pair.Side(net::kHostPeer);
+    hostBarrier.deadline = Clock::now() + std::chrono::seconds(7);
     bool ok = true;
     for (int side = 0; side < 2; ++side) {
         const Peer peer = pair.peer[side];
-        if (!peer) continue;
-        const auto path = character::GuestDataFile(character::HostGuestName(peer), ".cin");
-        images[side].guestFile = fs::path(path).filename().u8string();
-        ok &= !images[side].guestFile.empty() && Present(peer);
-        Notify(side, Prepare, p);
+        if (peer) {
+            const auto path = character::GuestDataFile(character::HostGuestName(peer), ".cin");
+            hostBarrier.images[side].guestFile = fs::path(path).filename().u8string();
+            if (hostBarrier.images[side].guestFile.empty() || !Present(peer)) ok = false;
+        }
+        const View prepare{pair.id, Prepare, pair.peer[1 - side], pair.offer[side], pair.offer[1 - side]};
+        if (!peer) {
+            Show(prepare, p);
+        } else if (!net::SendTo(peer, kView, &prepare, sizeof(prepare))) {
+            ok = false;
+        }
     }
-    const int local = pair.Side(0);
-    if (local >= 0) {
+    if (hostBarrier.local >= 0) {
         if (!open || !confirmed || !Here(p)) ok = false;
-        if (ok) images[local].bytes = Checkpoint(p, pair.offer[local], pair.offer[1 - local]);
-        ok &= !images[local].bytes.empty();
+        if (ok) hostBarrier.images[hostBarrier.local].bytes =
+                    Checkpoint(p, pair.offer[hostBarrier.local], pair.offer[1 - hostBarrier.local]);
+        if (hostBarrier.images[hostBarrier.local].bytes.empty()) ok = false;
     }
-    const auto until = Clock::now() + std::chrono::seconds(7);
-    while (ok && (images[0].bytes.empty() || images[1].bytes.empty())) {
-        for (auto& m : net::DrainType(kPrepared)) {
-            int side = pair.Side(m.from);
-            if (side < 0 || !m.from || !images[side].bytes.empty() || m.payload.size() < sizeof(pair.id))
-                continue;
-            uint32_t id;
-            memcpy(&id, m.payload.data(), sizeof(id));
-            if (id != pair.id) continue;
-            const size_t size = m.payload.size() - sizeof(id);
-            if (size > kMaxImage || !files::IsCompleteCinder(m.payload.data() + sizeof(id), size)) {
-                ok = false;
-                break;
-            }
-            images[side].bytes.assign(m.payload.begin() + sizeof(id), m.payload.end());
-        }
-        const auto links = net::Peers();
-        for (Peer peer : pair.peer)
-            if (peer && std::find(links.begin(), links.end(), peer) == links.end()) ok = false;
-        if (Clock::now() >= until) ok = false;
-        if (ok && (images[0].bytes.empty() || images[1].bytes.empty()))
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!ok) {
+        Finish(Aborted, p);
+        return;
     }
-    const auto dir = Guests();
-    bool commit = ok && CommitImages(dir, images);
-    if (commit) {
-        // From this point on the decision survives a host restart. A missing
-        // acknowledgement can only require replaying these exact images, never
-        // granting items a second time.
-        for (Peer peer : pair.peer)
-            if (peer) saveFence[peer] = pair.id;
-        const bool installed = InstallImages(dir);
-        if (!installed) {
-            Log("trade: checkpoint installation pending; returning to the menu for "
-                "recovery");
-            session::RejoinAfterTrade(p);
-        }
-        if (local >= 0) TrackHostSaves(dir);
-        if (installed && local >= 0 && !Exchange(p, pair.offer[local], pair.offer[1 - local]))
-            session::RejoinAfterTrade(p);
-    }
-    Decision decision{pair.id, static_cast<uint8_t>(commit)};
-    for (Peer peer : pair.peer)
-        if (peer) net::SendTo(peer, kDecision, &decision, sizeof(decision));
-    Log("trade: transaction %u %s", pair.id, commit ? "committed" : "aborted");
-    Finish(commit ? Completed : Aborted, p);
+    CommitHostBarrier(p);
 }
 void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
+    if (r.action == Installed) {
+        const auto completed = installedTransactions.find(from);
+        if (completed != installedTransactions.end() && completed->second == r.id) {
+            net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
+            return;
+        }
+        const auto fence = saveFence.find(from);
+        if (fence != saveFence.end() && fence->second == r.id && Recover()) {
+            saveFence.erase(fence);
+            installedTransactions[from] = r.id;
+            net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
+        }
+        return;
+    }
     if (from && !Present(from)) {
         if ((r.action == OfferItem || r.action == GiftItem) && !r.id) {
             View busy{0, Busy, r.other, {}, {}};
             net::SendTo(from, kView, &busy, sizeof(busy));
         }
-        return;
-    }
-    if (r.action == Installed) {
-        auto it = saveFence.find(from);
-        if (it != saveFence.end() && it->second == r.id && Recover()) saveFence.erase(it);
         return;
     }
     if ((r.action == OfferItem || r.action == GiftItem) && !r.id) {
@@ -262,7 +312,7 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
     if (r.action == Confirm && pair.reviewing && Same(r.offer, pair.offer[side])) {
         pair.ready[side] = true;
         if (pair.ready[0] && pair.ready[1])
-            RunBarrier(p);
+            StartHostBarrier(p);
         else
             Notify(1 - side, PartnerReady, p);
     }
@@ -284,6 +334,7 @@ void ClosePhone(yyc::CInstance* player) {
 }
 
 void GuestBarrier(const View& next, yyc::CInstance* p) {
+    if (guestBarrier.active || guestInstalledPending != 0) return;
     const bool agreed = open && confirmed && view.status == Review && view.id == next.id &&
                         view.partner == next.partner && Same(view.give, next.give) &&
                         Same(view.receive, next.receive);
@@ -292,35 +343,39 @@ void GuestBarrier(const View& next, yyc::CInstance* p) {
     Bytes payload(sizeof(next.id));
     memcpy(payload.data(), &next.id, sizeof(next.id));
     payload.insert(payload.end(), image.begin(), image.end());
-    net::SendTo(0, kPrepared, payload.data(), payload.size());
-    if (image.empty()) return;
-    const auto until = Clock::now() + std::chrono::seconds(15);
-    while (net::IsConnected() && Clock::now() < until) {
-        for (auto& m : net::DrainType(kDecision)) {
-            Decision decision{};
-            if (m.from || m.payload.size() != sizeof(decision)) continue;
-            memcpy(&decision, m.payload.data(), sizeof(decision));
-            if (decision.id != next.id) continue;
-            if (!decision.commit) {
-                ClearView("Abgebrochen");
-                return;
-            }
-            if (!Exchange(p, next.give, next.receive) ||
-                !files::WriteAtomic(fs::path(world::GuestSlotPath()) / "Data.cin", image.data(),
-                                    image.size())) {
-                session::RejoinAfterTrade(p);
-                return;
-            }
-            CaptureGuestSaves(image);
-            Send({next.id, Installed, next.partner, {}}, p);
-            ClearView("Abgeschlossen");
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!net::SendTo(0, kPrepared, payload.data(), payload.size())) {
+        session::RejoinAfterTrade(p);
+        return;
     }
-    // No unilateral rollback/save after a prepared vote. Rejoin reads the host's
-    // decision.
-    session::RejoinAfterTrade(p);
+    if (image.empty()) return;  // the host receives a zero-length vote and aborts immediately
+    guestBarrier.active = true;
+    guestBarrier.view = next;
+    guestBarrier.image = std::move(image);
+    guestBarrier.deadline = Clock::now() + std::chrono::seconds(20);
+}
+
+void ApplyGuestDecision(const Decision& decision, yyc::CInstance* p) {
+    if (!guestBarrier.active || guestBarrier.view.id != decision.id) return;
+    if (!decision.commit) {
+        guestBarrier = {};
+        ClearView("cancelled");
+        return;
+    }
+    const View agreed = guestBarrier.view;
+    const Bytes image = guestBarrier.image;
+    guestBarrier.active = false;
+    if (image.empty() || !Exchange(p, agreed.give, agreed.receive) ||
+        !files::WriteAtomic(fs::path(world::GuestSlotPath()) / "Data.cin", image.data(), image.size())) {
+        session::RejoinAfterTrade(p);
+        return;
+    }
+    CaptureGuestSaves(image);
+    guestInstalledPending = decision.id;
+    guestInstalledPartner = agreed.partner;
+    guestInstalledSteps = 0;
+    status = "finalizing - waiting for host";
+    const Request installed{decision.id, Installed, agreed.partner, {}};
+    net::SendTo(0, kRequest, &installed, sizeof(installed));
 }
 
 gui::Rect SendButton() {
@@ -364,6 +419,13 @@ void PeerLeft(Peer peer) {
 }
 void Reset() {
     pair = {};
+    hostBarrier = {};
+    guestBarrier = {};
+    installedTransactions.clear();
+    pendingDecisions.clear();
+    guestInstalledPending = 0;
+    guestInstalledPartner = 0;
+    guestInstalledSteps = decisionRetrySteps = 0;
     ReleaseScratch();
     ResetCapture();
     ClearView({});
@@ -373,22 +435,54 @@ void Reset() {
     saveFence.clear();
 }
 bool Handle(const net::Message& m, yyc::CInstance* p) {
-    if (m.type < kRequest || m.type > kDecision) return false;
+    if (m.type < kRequest || (m.type > kDecision && m.type != kInstalledAck)) return false;
     if (m.type == kRequest && Host() && m.from && m.payload.size() == sizeof(Request)) {
         Request r;
         memcpy(&r, m.payload.data(), sizeof(r));
         OnRequest(m.from, r, p);
-    }
-    if (m.type == kView && !Host() && !m.from && m.payload.size() == sizeof(View)) {
+    } else if (m.type == kPrepared && Host() && hostBarrier.active && m.from &&
+               m.payload.size() >= sizeof(uint32_t)) {
+        const int side = pair.Side(m.from);
+        uint32_t id = 0;
+        memcpy(&id, m.payload.data(), sizeof(id));
+        if (side >= 0 && id == hostBarrier.id && hostBarrier.images[side].bytes.empty()) {
+            const size_t size = m.payload.size() - sizeof(id);
+            if (size == 0) {
+                Log("trade: peer %u could not prepare transaction %u", m.from, id);
+                Finish(Aborted, p);
+            } else if (size > kMaxImage ||
+                       !files::IsCompleteCinder(m.payload.data() + sizeof(id), size)) {
+                Log("trade: peer %u sent an invalid checkpoint for transaction %u", m.from, id);
+                Finish(Aborted, p);
+            } else {
+                hostBarrier.images[side].bytes.assign(m.payload.begin() + sizeof(id), m.payload.end());
+                CommitHostBarrier(p);
+            }
+        }
+    } else if (m.type == kDecision && !Host() && !m.from && m.payload.size() == sizeof(Decision)) {
+        Decision decision{};
+        memcpy(&decision, m.payload.data(), sizeof(decision));
+        ApplyGuestDecision(decision, p);
+    } else if (m.type == kInstalledAck && !Host() && !m.from && m.payload.size() == sizeof(uint32_t)) {
+        uint32_t id = 0;
+        memcpy(&id, m.payload.data(), sizeof(id));
+        if (guestInstalledPending == id) {
+            guestInstalledPending = 0;
+            guestInstalledPartner = 0;
+            guestInstalledSteps = 0;
+            ClearView("completed");
+        }
+    } else if (m.type == kView && !Host() && !m.from && m.payload.size() == sizeof(View)) {
         View v;
         memcpy(&v, m.payload.data(), sizeof(v));
         if (abandonPending && (v.status == Invited || v.status == Review)) {
             abandonPending = false;
             Send({v.id, Cancel, v.partner, {}}, p);
-        } else if (v.status == Prepare)
+        } else if (v.status == Prepare) {
             GuestBarrier(v, p);
-        else
+        } else {
             Show(v, p);
+        }
     }
     return true;
 }
