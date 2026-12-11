@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <thread>
 
@@ -85,7 +86,7 @@ struct GuestBarrierState {
 };
 HostBarrier hostBarrier;
 GuestBarrierState guestBarrier;
-uint32_t serial = 0;
+uint32_t serial = GetTickCount() ^ (GetCurrentProcessId() * 0x9E3779B9u);
 std::map<Peer, uint32_t> saveFence;
 std::map<Peer, uint32_t> installedTransactions;
 std::map<Peer, Decision> pendingDecisions;
@@ -102,6 +103,35 @@ Peer selected = 0;
 std::string status, partnerName;
 bool Host() { return session::CurrentRole() == session::Role::kHost; }
 fs::path Guests() { return fs::path(character::WorldNoteFile("trade.pending")).parent_path(); }
+
+fs::path FencePath(Peer peer) { return Guests() / ("trade-fence-" + std::to_string(peer) + ".bin"); }
+fs::path ReceiptPath(Peer peer) { return Guests() / ("trade-installed-" + std::to_string(peer) + ".bin"); }
+
+bool ReadTransaction(const fs::path& path, uint32_t* id) {
+    std::ifstream in(path, std::ios::binary);
+    uint32_t value = 0;
+    if (!in.read(reinterpret_cast<char*>(&value), sizeof(value)) || in.peek() != EOF) return false;
+    if (id) *id = value;
+    return true;
+}
+bool WriteTransaction(const fs::path& path, uint32_t id) {
+    return !path.empty() && files::WriteAtomic(path, reinterpret_cast<const uint8_t*>(&id), sizeof(id));
+}
+void RemoveTransaction(const fs::path& path) {
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+fs::path GuestPendingPath() {
+    wchar_t local[MAX_PATH] = {};
+    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    return length > 0 && length < MAX_PATH ? fs::path(local) / L"Forager" / L"coop_trade_ack.pending" : fs::path();
+}
+bool StoreGuestPending(uint32_t id) { return WriteTransaction(GuestPendingPath(), id); }
+uint32_t LoadGuestPending() {
+    uint32_t id = 0;
+    return ReadTransaction(GuestPendingPath(), &id) ? id : 0;
+}
+void ClearGuestPending() { RemoveTransaction(GuestPendingPath()); }
 
 bool InventoryOpen(yyc::CInstance* p) {
     yyc::RValue name = yyc::String("uiInventory"), result{};
@@ -173,6 +203,15 @@ void Finish(Status state, yyc::CInstance* p) {
 void TryFinishHostCommit(yyc::CInstance* p) {
     if (!hostBarrier.active || !hostBarrier.committed || !pair.id) return;
     const auto dir = Guests();
+    for (const Peer peer : pair.peer) {
+        if (!peer) continue;
+        saveFence[peer] = hostBarrier.id;
+        if (!WriteTransaction(FencePath(peer), hostBarrier.id)) {
+            status = "committed - saving recovery fence";
+            Log("trade: could not persist save fence for peer %u", peer);
+            return;
+        }
+    }
     if (!Recover()) {
         status = "committed - recovering save files";
         return;
@@ -254,13 +293,20 @@ void StartHostBarrier(yyc::CInstance* p) {
 void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
     if (r.action == Installed) {
         const auto completed = installedTransactions.find(from);
-        if (completed != installedTransactions.end() && completed->second == r.id) {
+        uint32_t receipt = 0;
+        if ((completed != installedTransactions.end() && completed->second == r.id) ||
+            (ReadTransaction(ReceiptPath(from), &receipt) && receipt == r.id)) {
+            installedTransactions[from] = r.id;
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
             return;
         }
+        uint32_t persistedFence = 0;
         const auto fence = saveFence.find(from);
-        if (fence != saveFence.end() && fence->second == r.id && Recover()) {
-            saveFence.erase(fence);
+        const bool fenced = (fence != saveFence.end() && fence->second == r.id) ||
+                            (ReadTransaction(FencePath(from), &persistedFence) && persistedFence == r.id);
+        if (fenced && Recover() && WriteTransaction(ReceiptPath(from), r.id)) {
+            saveFence.erase(from);
+            RemoveTransaction(FencePath(from));
             installedTransactions[from] = r.id;
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
         }
@@ -373,6 +419,8 @@ void ApplyGuestDecision(const Decision& decision, yyc::CInstance* p) {
     guestInstalledPending = decision.id;
     guestInstalledPartner = agreed.partner;
     guestInstalledSteps = 0;
+    if (!StoreGuestPending(decision.id))
+        Log("trade: could not persist the guest's pending installed acknowledgement");
     status = "finalizing - waiting for host";
     const Request installed{decision.id, Installed, agreed.partner, {}};
     net::SendTo(0, kRequest, &installed, sizeof(installed));
@@ -424,7 +472,10 @@ bool BeforeLoad() {
     TrackHostSaves({});
     return true;
 }
-bool AcceptCharacterSave(Peer peer) { return saveFence.find(peer) == saveFence.end() && Recover(); }
+bool AcceptCharacterSave(Peer peer) {
+    uint32_t persistedFence = 0;
+    return saveFence.find(peer) == saveFence.end() && !ReadTransaction(FencePath(peer), &persistedFence) && Recover();
+}
 void PeerLeft(Peer peer) {
     if (Host() && pair.id && pair.Side(peer) >= 0 && !hostBarrier.committed) Finish(Aborted, nullptr);
     if (view.id && (view.partner == peer || (!Host() && !peer)) && guestInstalledPending == 0)
@@ -437,7 +488,7 @@ void Reset() {
     installedTransactions.clear();
     pendingDecisions.clear();
     saveFence.clear();
-    guestInstalledPending = 0;
+    guestInstalledPending = LoadGuestPending();
     guestInstalledPartner = 0;
     guestInstalledSteps = decisionRetrySteps = 0;
     ReleaseScratch();
@@ -484,6 +535,7 @@ bool Handle(const net::Message& m, yyc::CInstance* p) {
             guestInstalledPending = 0;
             guestInstalledPartner = 0;
             guestInstalledSteps = 0;
+            ClearGuestPending();
             ClearView("completed");
         }
     } else if (m.type == kView && !Host() && !m.from && m.payload.size() == sizeof(View)) {
