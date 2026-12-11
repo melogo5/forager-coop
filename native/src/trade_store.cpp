@@ -91,7 +91,7 @@ bool CommitImages(const fs::path& guests, const std::array<Image, 2>& images) {
          (images[0].peerId == 0 && !images[0].guestFile.empty()) ||
          (images[1].peerId == 0 && !images[1].guestFile.empty())))
         return false;
-    Bytes data{'T', 'R', 'D', identified ? '2' : '1'};
+    Bytes data{'T', 'R', 'D', static_cast<uint8_t>(identified ? '2' : '1')};
     for (const Image& image : images) {
         if (identified) {
             Put(data, image.peerId);
