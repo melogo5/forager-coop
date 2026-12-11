@@ -1,13 +1,14 @@
-# Плейтест 6 (2026-10-25, вдвоём через Steam) — разбор
+# Playtest 6 — 2026-10-25, two players over Steam
 
-Хост — ПК пользователя (`coop_native_9584.log`), гость — друг (`coop_native_17700.log`; `coop_native_5736.log` — его
-же более ранняя сессия). DLL — сборка 20:16 (с коммитом a315c3e).
+The host and guest tested world-object persistence, vaults, banks, traps, and guest-created scroll effects.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 1 | У гостя то пропадают, то появляются деревья, рыбные ловушки, банк, хранилища | `IsDeactivated` игры смотрит переменную `active`, а не флаг движка. Наш `WakeWhere` будил голым `instance_activate_object`, `active` оставался 0: первый же `TrueInstanceExists/Find` по этому типу принимал проснувшийся объект за спящий — `TemporaryActivate`, затем `ClearTemporaryInstances` усыплял его **ни в одном списке сна**. Камера (`ProcessCulls`) будит только по клеточным спискам — объект пропадал, пока его не будило что-то наше (reconcile раз в 5 с, сохранение). До a315c3e это маскировалось: запись оставалась в клеточном списке, и `ProcessCulls` будил правильно. Лог гостя: 881 «sleeps unlisted» — ловушки (685), деревья, банк, хранилища | `WakeWhere` будит как `ProcessCulls`: `active = 1`, `stashID/stashList = undefined`, и снимает id с `global.temporaryInstanceActivations` (иначе временно разбуженный игрой объект снова засыпал вне списков) | `sleeplists.ps1` с новой проверкой «ничего не спит вне списков»: PASS; мутант `active` (старое поведение) падает — 7 «unlisted» за прогон |
-| 2 | Хранилище у гостя пропало, вернулось пустым; гость зашёл в него — у хоста хранилище опустело. Гость при этом крафтит из «пустого» хранилища | следствие #1: reconcile перечисляет объекты через `instance_find` и не видит спящих вне списков — дважды «missing» → создал **пустую копию** хранилища поверх спрятанного. Гость открыл копию — её пустое содержимое ушло хосту (лог хоста: `chest 101845 updated from the peer ... item -4 x0`). Предметы остались в спрятанном оригинале у гостя (отсюда крафт) | исправлено вместе с #1 (без спящих вне списков reconcile не создаёт копий) | как #1. Пропавшие у хоста предметы не вернуть — хост сохранил пустое хранилище |
-| 3 | Банком пользуется каждый игрок по очереди, прогресс у каждого свой | у каждого своя копия банка, монеты (`crafting[1]`) копились у обоих независимо | `banks.cpp`, как ловушки: копит только банк хоста (`HandleBanks`), что в нём лежит — рассылается гостям (сообщение 102); гость при сборе просит хоста (103), хост выдаёт монеты за гостя | `banks.ps1`: 7 PASS (копия совпадает, гость не копит сам, сбор один раз, сбор хостом опустошает копию) |
-| 4 | Гость прочитал свиток шахтёра, а сработал свиток друида (деревья) | гость отправлял хосту спавнер сразу при создании, а `UseScroll` задаёт его `type` (99 — деревья, 101 — камни) после; у хоста оставался `type` по умолчанию 99 | спавнер уходит хосту на следующем шаге гостя вместе с `type` (поле `item`), хост выставляет `type` | `UseScroll(101)` на госте через порт: у хоста спавнер `type 101`, выросли камни и руда (84×27, 94–98), не деревья |
+## Findings and changes
 
-Регресс (`regress.ps1 -HostSlot 5`): 9 PASS; `vaults.ps1` 4 PASS; `traps.ps1` 6 PASS.
+- **Objects vanished and reappeared for the guest:** Trees, fish traps, banks, and vaults were sometimes treated as awake by the engine but still marked inactive by the game's own active variable. The wake helper now restores active state and clears stale sleep-list and temporary-activation bookkeeping in the same way as the game's ProcessCulls path. The sleep-list test passed; a test mutant using the old wake behavior failed.
+- **Vault copies diverged:** Reconciliation could not find objects sleeping outside the game's normal lists, so it created an empty duplicate vault. Fixing the wake/sleep bookkeeping also fixed this cause. The guest-side contents that had already been overwritten could not be recovered.
+- **Bank balances diverged:** Each client had been accumulating its own bank value. Bank balance is now host-owned and replicated; a guest requests collection and the host awards the coins. The bank harness reported seven passing cases.
+- **Wrong resource type from a guest scroll:** The host received a guest-created spawner before the game had set its type, so it defaulted to the druid-tree spawner. The guest now sends the spawner after the next game step, including its final type. A mining-scroll test produced the expected rocks and ore on the host.
+
+## Verification
+
+The general regression suite reported nine passes, the vault suite four passes, and the trap suite six passes. These are automated/debug harness results, not a complete live-network certification.
