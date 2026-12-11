@@ -73,6 +73,7 @@ struct HostBarrier {
     bool active = false;
     bool committed = false;
     bool localExchanged = false;
+    bool localExchangeFailed = false;
     uint32_t id = 0;
     int local = -1;
     std::array<Image, 2> images{};
@@ -106,6 +107,7 @@ fs::path Guests() { return fs::path(character::WorldNoteFile("trade.pending")).p
 
 fs::path FencePath(Peer peer) { return Guests() / ("trade-fence-" + std::to_string(peer) + ".bin"); }
 fs::path ReceiptPath(Peer peer) { return Guests() / ("trade-installed-" + std::to_string(peer) + ".bin"); }
+fs::path DecisionPath(Peer peer) { return Guests() / ("trade-decision-" + std::to_string(peer) + ".bin"); }
 
 bool ReadTransaction(const fs::path& path, uint32_t* id) {
     std::ifstream in(path, std::ios::binary);
@@ -216,30 +218,38 @@ void TryFinishHostCommit(yyc::CInstance* p) {
         status = "committed - recovering save files";
         return;
     }
-    if (hostBarrier.local >= 0 && !hostBarrier.localExchanged) {
+    if (hostBarrier.local >= 0 && !hostBarrier.localExchanged && !hostBarrier.localExchangeFailed) {
         if (!Exchange(p, pair.offer[hostBarrier.local], pair.offer[1 - hostBarrier.local])) {
-            Log("trade: committed images installed but host inventory could not be updated");
+            Log("trade: committed images installed but host inventory could not be updated; reloading committed save");
+            hostBarrier.localExchangeFailed = true;
             session::RejoinAfterTrade(p);
             return;
         }
         TrackHostSaves(dir);
         hostBarrier.localExchanged = true;
     }
+    if (hostBarrier.localExchangeFailed) return;
 
     const Decision decision{hostBarrier.id, 1};
-    bool delivered = true;
+    bool awaitingAck = false;
     for (const Peer peer : pair.peer) {
         if (!peer) continue;
-        if (!net::SendTo(peer, kDecision, &decision, sizeof(decision))) {
-            pendingDecisions[peer] = decision;
-            delivered = false;
+        // Delivery into a socket queue is not proof the guest processed the commit. Persist and retry until
+        // the guest confirms Installed, including after the guest crashes or the host restarts.
+        pendingDecisions[peer] = decision;
+        if (!WriteTransaction(DecisionPath(peer), decision.id)) {
+            Log("trade: could not persist commit decision for peer %u", peer);
+            awaitingAck = true;
+            continue;
         }
+        net::SendTo(peer, kDecision, &decision, sizeof(decision));
+        awaitingAck = true;
     }
     Log("trade: transaction %u committed%s", hostBarrier.id,
-        delivered ? "" : " - decision delivery will be retried");
+        awaitingAck ? " - waiting for every guest's installed acknowledgement" : "");
     hostBarrier = {};
     pair = {};
-    ClearView(delivered ? "completed" : "committed - waiting for reconnect");
+    ClearView(awaitingAck ? "committed - waiting for guest acknowledgement" : "completed");
 }
 
 void CommitHostBarrier(yyc::CInstance* p) {
@@ -297,6 +307,10 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
         if ((completed != installedTransactions.end() && completed->second == r.id) ||
             (ReadTransaction(ReceiptPath(from), &receipt) && receipt == r.id)) {
             installedTransactions[from] = r.id;
+            pendingDecisions.erase(from);
+            RemoveTransaction(DecisionPath(from));
+            RemoveTransaction(FencePath(from));
+            saveFence.erase(from);
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
             return;
         }
@@ -307,6 +321,8 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
         if (fenced && Recover() && WriteTransaction(ReceiptPath(from), r.id)) {
             saveFence.erase(from);
             RemoveTransaction(FencePath(from));
+            pendingDecisions.erase(from);
+            RemoveTransaction(DecisionPath(from));
             installedTransactions[from] = r.id;
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
         }
@@ -473,9 +489,25 @@ bool BeforeLoad() {
     return true;
 }
 bool AcceptCharacterSave(Peer peer) {
-    uint32_t persistedFence = 0;
-    return saveFence.find(peer) == saveFence.end() && !ReadTransaction(FencePath(peer), &persistedFence) && Recover();
+    uint32_t persistedFence = 0, receipt = 0;
+    const bool memoryFence = saveFence.find(peer) != saveFence.end();
+    const bool diskFence = ReadTransaction(FencePath(peer), &persistedFence);
+    const bool hasReceipt = ReadTransaction(ReceiptPath(peer), &receipt);
+    // A durable receipt supersedes its matching fence if fence-file cleanup itself was interrupted.
+    if ((memoryFence || diskFence) && !(hasReceipt && (!diskFence || receipt == persistedFence)))
+        return false;
+    return Recover();
 }
+void PeerJoined(Peer peer) {
+    uint32_t decisionId = 0;
+    if (ReadTransaction(DecisionPath(peer), &decisionId) && decisionId != 0) {
+        Decision decision{decisionId, 1};
+        pendingDecisions[peer] = decision;
+        net::SendTo(peer, kDecision, &decision, sizeof(decision));
+        Log("trade: replaying committed transaction %u to returning peer %u", decisionId, peer);
+    }
+}
+
 void PeerLeft(Peer peer) {
     if (Host() && pair.id && pair.Side(peer) >= 0 && !hostBarrier.committed) Finish(Aborted, nullptr);
     if (view.id && (view.partner == peer || (!Host() && !peer)) && guestInstalledPending == 0)
@@ -497,7 +529,6 @@ void Reset() {
     giftMode = dragging = false;
     open = abandonPending = waitRelease = false;
     input::Capture(false);
-    saveFence.clear();
 }
 bool Handle(const net::Message& m, yyc::CInstance* p) {
     if (m.type < kRequest || (m.type > kDecision && m.type != kInstalledAck)) return false;
