@@ -1,57 +1,38 @@
-# Trade-Handy (F3)
+# Trading (F3)
 
-## Im Spiel
+## Player guide
 
-Im geöffneten Inventar erscheint unten rechts **Item senden**. Der Button öffnet die Stapel- und Empfängerauswahl. Der Mengenregler lässt sich mit gedrückter linker Maustaste ziehen, die Pfeiltasten erlauben einzelne Schritte. Die Menge startet beim ganzen Stapel. **Senden** erstellt eine Geschenk-Anfrage. Der Empfänger öffnet sie mit F3 oder dem Inventarbutton. Beide bestätigen die angezeigte Übergabe. Der Empfänger benötigt Platz für die ausgewählte Menge.
+Open the trade phone with **F3** while both players are in the shared overworld. Select a partner, choose a backpack stack, set the quantity, and send the offer. The other player opens the request with F3. Both players review the two offers and confirm the exact exchange.
 
-Bei einem vollständig abgegebenen Stapel muss die Mod ein Leerfach kopieren oder den Rucksack sicher verkürzen können. Unklare Inventarformate führen zur Meldung **Bestand / Platz pruefen**.
+The English in-game labels are lowercase: **trade**, **choose a partner**, **choose an offer**, **review both offers**, **ready - waiting**, **partner ready - review**, **check inventory / space**, **send item**, **confirm**, **cancelled**, and **completed**. The inventory button is labelled **send item**.
 
-Host und Gäste brauchen denselben Build (Protokoll 26). In der gemeinsamen Oberwelt öffnet F3 das Handy. Mit den Pfeiltasten hoch/runter wird die Zeile gewählt, mit links/rechts der Partner, der Rucksackstapel oder die Menge. Die linke und rechte Hälfte einer Zeile funktionieren als Maustastenflächen. Enter oder der Aktionsknopf sendet das Angebot. Die Auswahl startet beim ganzen Stapel. Die rechte Mengentaste wechselt von dort auf ein Stück.
+A full stack may free its slot for a different item. A partial stack must fit into a compatible existing stack, a known empty slot, or a backpack that the game demonstrably allows to grow. The exchange is rejected if the source slot, item, quantity, attributes, or receiving capacity changed after the offer was made. Item attributes are preserved.
 
-Der Empfänger erhält einen Hinweis, öffnet F3 und bietet seinen Stapel an. Beide sehen ihren eigenen Stapel und den Gegenwert vor der Bestätigung. Fachnummern beginnen bei eins, die Itemnummer ist die interne Spiel-ID. F3, Escape und das Kreuz brechen einen offenen Handel ab. Nach beiden Bestätigungen entscheidet der Host. Während dieser kurzen Entscheidung kann die Darstellung anhalten.
+Coins are shared by the session and are not part of this exchange. Vaults and equipment are not changed by the backpack trade. A transaction is limited to one pair at a time and expires after 90 seconds.
 
-Pro Sitzung verhandelt ein Paar gleichzeitig. Ein Angebot verfällt nach 90 Sekunden. Coins gehören der ganzen Sitzung. Vaults und Ausrüstung werden durch diesen Tausch nicht belastet. Handelbar sind belegte, einfache Inventareinträge mit Item, Menge und bis zu acht weiteren ganzzahligen Attributen. Unbekannte Eintragsformate bleiben erhalten. Ein kompletter Stapel kann seinen Platz für einen neuen Typ freigeben. Für Teilmengen muss der Zugang in einen bestehenden Stapel, ein erkanntes Leerfach oder einen nachweislich erweiterbaren Rucksack passen. Ein gleichartiges Gegenangebot und unklare Platzverhältnisse werden abgewiesen.
+## Transaction protocol
 
-## Ablauf und Wiederherstellung
+The host coordinates a two-party transaction:
 
-1. Der Host bindet eine Transaktionsnummer an zwei Verbindungs-IDs und zwei Angebote. Nach dem Gegenangebot sind beide Angebote unveränderlich. Beide Spieler bestätigen diese Ansicht. Der Host verarbeitet Nachrichten 115–118 gezielt zwischen den Beteiligten.
-2. Jeder Teilnehmer liest seinen echten lokalen Rucksack erneut und prüft Fach, Typ, ursprüngliche Menge und Zielkapazität. Auf dem Spielthread setzt er eine vorbereitete Kopie des Rucksacks für einen Speicheraufruf ein. Der Puffer-Hook übernimmt das vollständige Data.cin, wenn es während dieses Aufrufs an den Writer übergeben wird. Dann wird der ursprüngliche Rucksack wiederhergestellt. Ohne einen solchen Puffer wird der Handel abgebrochen.
-3. Die Vorbereitung benutzt einen eigenen Arbeitsslot aus 90–98. Jede Spielinstanz reserviert höchstens einen davon. Vorhandene Spielstände ohne Trade-Marker werden übersprungen. Der markierte Arbeitsordner bleibt für spätere Sitzungen erhalten. Hintergrundthreads dürfen ihre ausstehenden Schreibvorgänge beenden.
-4. Der Host schreibt beide vorbereiteten Images in einem atomaren Dateiersatz nach `saveData<N>/coop_guests/trade.pending`. Vor diesem Schritt darf abgebrochen werden. Ab diesem Schritt gilt der Austausch. Der Host installiert die beiden Images, Gäste erhalten die Entscheidung, übernehmen den neuen Rucksack und quittieren. Bis zur Quittung sind alte Charakter-Uploads des jeweiligen Peers gesperrt. Nach dem Tausch verwendet der Gast die beim Speichern übergebenen Puffer für seine Uploads.
-5. Nach einem Absturz während der Installation spielt der Ladepfad das Journal vollständig nach. Ein Host-Checkpoint schützt den lokalen Charakter gegen einen noch ausstehenden älteren Save. Verliert ein vorbereiteter Gast die Verbindung, bevor er die Entscheidung kennt, kehrt er zum Menü zurück und erhält beim Wiederbeitritt den Stand des Hosts. Ein wiederholtes Einspielen desselben Images schreibt dieselben Mengen.
+1. The host binds a transaction ID to the two peer IDs and the two immutable offers. The request and review messages are private to those two participants; they are not relayed to unrelated guests.
+2. After both participants confirm, the host sends a prepare request. Each participant re-reads their real inventory and validates the exact source and destination state.
+3. Each side builds a projected character image on the game thread. The save-capture hook must observe a complete Data.cin while the projected inventory is installed. If either side cannot produce a valid image, the transaction is aborted before commit.
+4. The host writes both images to the durable coop_guests/trade.pending journal. A successfully written journal is the commit point. The host installs the journal's images and records a per-peer save fence before it lets an older guest upload replace the committed character.
+5. The host sends the commit decision. Guests install their exchange and character image, then send Installed. The host retries the decision until it receives the acknowledgement. The guest retries Installed until the host returns the installed acknowledgement.
+6. The host records a receipt before removing the matching save fence. Repeated messages are idempotent: a duplicate acknowledgement is answered again, but does not apply the exchange or grant inventory a second time.
 
-Der Besitz eines Gasts wird durch dessen Spielprozess geprüft. Dies übernimmt das Vertrauensmodell der bestehenden Mod. Ein absichtlich modifizierter Client kann seinen eigenen Charakter oder ein Save-Image fälschen.
+The prepare barrier is a state machine advanced by the normal game tick. Neither host nor guest sleeps in a message handler while waiting for the other player. The host's prepare deadline is seven seconds; the guest's decision deadline is twenty seconds. A timeout before the durable journal aborts the exchange. A timeout after commit triggers recovery/rejoin instead of rolling the committed exchange back.
 
-## Bauen und prüfen
+## Crash and save recovery
 
-Benötigt werden Windows, die Visual Studio C++ Build Tools mit x86-Toolset und Forager 4.1.9. In einem Git-Checkout installiert `git submodule update --init --recursive` die deklarierte MinHook-Abhängigkeit. In einem entpackten Projektarchiv mit leerem MinHook-Ordner lautet der entsprechende Befehl:
+The host journal is installed before normal character loading. A valid interrupted journal is replayed. If a readable journal is corrupt, it is renamed to trade.pending.corrupt-<timestamp>, the untouched save slot is loaded, and the player is shown a warning. An unreadable journal or a failed filesystem operation is not silently discarded.
 
-```powershell
-git clone --branch v1.3.4 --depth 1 https://github.com/TsudaKageyu/minhook.git native/third_party/minhook
-```
+The host keeps durable per-peer commit fences and decision records until the guest confirms that its committed character was installed. A reconnecting guest receives the host's stored character first, then the pending transaction marker, and can acknowledge the already-committed character even after restarting the game. A pre-commit character upload cannot overwrite the committed image.
 
-Danach im Projektstamm bauen und installieren:
+Trade checkpoint work uses a marked save slot in the 90–98 range. Only a directory carrying the co-op scratch marker and held under the exclusive lock is reclaimed. Files in ordinary save slots are never cleaned up by this allocator.
 
-```powershell
-powershell -File native\build.ps1 -Install -GameDir "C:\Program Files (x86)\Steam\steamapps\common\Forager"
-```
+## Compatibility and verification
 
-Die gebaute `native/build/version.dll` gehört auf alle Teilnehmer. Für den ersten Test einen separaten Spielstand verwenden.
+All participants must use the same network protocol. The current protocol is **29**.
 
-| Test | Erwartung |
-|---|---|
-| Host und Gast tauschen zwei verschiedene ganze Stapel | Beide sehen das Gegenangebot. Erst nach zwei Bestätigungen wechseln exakt die vereinbarten Mengen. |
-| Zwei Gäste handeln, der Host läuft weiter | Nur die beteiligten Rucksäcke ändern sich. Ein dritter Spieler kann den laufenden Tausch nicht übernehmen. |
-| F3 halten, schließen, erneut öffnen; Maus und Werkzeug gleichzeitig benutzen | Pro Tastendruck ein Zustandswechsel. Navigation und Bestätigung lösen keine normale Spieleraktion aus. |
-| Ein voller Rucksack gibt einen ganzen Stapel für einen bislang fehlenden Typ ab | Der eingehende Stapel nutzt dasselbe Fach. Eine Teilmenge ohne passenden Zielplatz wird abgewiesen. |
-| Während der Angebotsphase verändert eine Aktion oder automatische Aufnahme den angebotenen Stapel | Eine veraltete Bestätigung führt zu keiner Buchung. |
-| Vor der zweiten Bestätigung abbrechen oder die Verbindung trennen | Beide Seiten behalten ihre ursprünglichen Mengen. |
-| Direkt nach beiden Bestätigungen einen Gast trennen, danach wieder beitreten | Beide Rucksäcke entsprechen derselben Hostentscheidung. Mehrfacher Wiederbeitritt erhöht keinen Bestand. |
-| Nach Abschluss speichern, beide Prozesse neu starten und erneut beitreten | Die getauschten Mengen und spätere regulär gespeicherte Änderungen bleiben erhalten. |
-
-Der eigenständige Regressionstest prüft Mengenbilanz, Kapazität, veraltete Stapel, Zahlenüberlauf, ungültige Images und das Wiederholen eines unterbrochenen Journal-Commits. In einer Visual-Studio-Entwicklerkonsole aus dem Projektstamm:
-
-```bat
-cl /nologo /std:c++17 /EHsc tools\gametest\trade_test.cpp native\src\trade_store.cpp native\src\files.cpp /Fe:%TEMP%\forager_trade_test.exe
-%TEMP%\forager_trade_test.exe
-```
+tools/gametest/trade_test.cpp covers inventory planning, journal commit/install/recovery, invalid paths, corrupt-journal quarantine, and preservation of the original save slot. It is a standalone regression test run by CI. These tests do not launch Forager; trade behavior still needs live two-PC testing, especially disconnects between commit, character installation, and acknowledgement.
