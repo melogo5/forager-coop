@@ -11,6 +11,8 @@ bool Open();
 void Draw(yyc::CInstance* control);
 bool Handle(const net::Message& message, yyc::CInstance* player);
 void PeerLeft(net::PeerId peer);
+// Host, after a peer's character handshake: replay any durable commit decision awaiting its acknowledgement.
+void PeerJoined(net::PeerId peer);
 // Game thread, every step: advances non-blocking trade barriers and retries commit acknowledgements.
 void Tick(yyc::CInstance* player);
 void Reset();
