@@ -291,6 +291,9 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer, bool* stop
             }
             Log("dungeons: the host went to place %d - following", msg.room);
         }
+        // The Void state belongs to one run. Leaving it must reset it even when a reconnect announcement
+        // arrives after this guest has already returned to the world.
+        if (msg.room == kRoomGame) voidzone::Reset();
         *stop = true;  // what comes after it is news of that place
     }
     return true;
