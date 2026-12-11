@@ -615,12 +615,10 @@ void Tick(yyc::CInstance* p) {
         }
         if (++decisionRetrySteps >= 30) {
             decisionRetrySteps = 0;
-            for (auto it = pendingDecisions.begin(); it != pendingDecisions.end();) {
-                if (net::SendTo(it->first, kDecision, &it->second, sizeof(it->second)))
-                    it = pendingDecisions.erase(it);
-                else
-                    ++it;
-            }
+            // A successful SendTo only means the frame entered the local send queue. Keep the decision
+            // until OnRequest(Installed) removes it after the guest has durably installed the committed image.
+            for (const auto& [peer, decision] : pendingDecisions)
+                net::SendTo(peer, kDecision, &decision, sizeof(decision));
         }
         return;
     }
