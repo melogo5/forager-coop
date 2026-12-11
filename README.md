@@ -7,13 +7,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/neotokyo1/forager-coop/releases/latest"><img src="https://img.shields.io/github/v/release/neotokyo1/forager-coop?include_prereleases&label=download" alt="Download"></a>
+  <a href="https://github.com/melogo5/forager-coop/releases/latest"><img src="https://img.shields.io/github/v/release/melogo5/forager-coop?include_prereleases&label=download" alt="Download"></a>
   <a href="https://discord.gg/BjsubWefm4"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  English · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a>
+  English
 </p>
 
 ## Showcase
@@ -27,7 +27,7 @@
 ## Features
 
 - **Up to 4 players** in one world: a host and up to three guests.
-- **Send items** — open the inventory and click **Item senden**, choose a stack and recipient, then drag the quantity slider. Both players confirm the gift.
+- **Send items** — open the inventory and click **send item**, choose a stack and recipient, then drag the quantity slider. Both players confirm the gift.
 - **Co-op chat (T)** — type in the Forager console and press Enter to send to your group. Slash commands stay local. Install the chat companion below on every PC.
 - **Trade phone (F3)** — select a partner and offer a backpack stack in the overworld. Both players review and confirm the exchange. [Controls and trade tests](docs/coop/TRADE.md)
 - **Steam invites** — the host presses **F2** in the world and invites friends; no IP addresses or VPN needed.
@@ -57,7 +57,7 @@
 
 ## Installation
 
-1. Download `version.dll` from the [latest release](https://github.com/neotokyo1/forager-coop/releases/latest).
+1. Download `version.dll` from the [latest release](https://github.com/melogo5/forager-coop/releases/latest).
 2. Put it in the game folder, next to `Forager.exe`
    (Steam → Forager → Manage → Browse local files).
 3. For chat, extract the release asset `ForagerCoopChat.zip` into `%LOCALAPPDATA%\Forager\mods\`. The resulting folder should contain `ForagerCoopChat\Main.gml` and `fmConfig.json`.
@@ -121,7 +121,7 @@ Forager is built with GameMaker YYC (GML compiled to machine code), so there are
 the host; guests get a snapshot of it when they join and then a stream of changes. Each other player is a second
 `objPlayer` with its own logic switched off (a "puppet"), and the host performs a guest's actions on their behalf.
 
-The developer documentation is in Russian:
+The developer documentation is maintained in English:
 
 | Folder | Contents |
 |---|---|
