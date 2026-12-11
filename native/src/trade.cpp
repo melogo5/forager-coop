@@ -29,7 +29,7 @@ namespace {
 using Peer = net::PeerId;
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
-constexpr uint8_t kRequest = 115, kView = 116, kPrepared = 117, kDecision = 118, kInstalledAck = 123;
+constexpr uint8_t kRequest = 115, kView = 116, kPrepared = 117, kDecision = 118, kInstalledAck = 123, kTradePending = 126;
 enum Action : uint8_t { OfferItem, Confirm, Cancel, Installed, GiftItem };
 enum Status : uint8_t { Invited, Review, Prepare, Aborted, Busy, Completed, PartnerReady };
 
@@ -311,6 +311,7 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
             RemoveTransaction(DecisionPath(from));
             RemoveTransaction(FencePath(from));
             saveFence.erase(from);
+            if (pendingDecisions.empty()) status = "completed";
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
             return;
         }
@@ -324,6 +325,7 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
             pendingDecisions.erase(from);
             RemoveTransaction(DecisionPath(from));
             installedTransactions[from] = r.id;
+            if (pendingDecisions.empty()) status = "completed";
             net::SendTo(from, kInstalledAck, &r.id, sizeof(r.id));
         }
         return;
@@ -490,20 +492,25 @@ bool BeforeLoad() {
 }
 bool AcceptCharacterSave(Peer peer) {
     uint32_t persistedFence = 0, receipt = 0;
-    const bool memoryFence = saveFence.find(peer) != saveFence.end();
+    const auto memory = saveFence.find(peer);
+    const bool memoryFence = memory != saveFence.end();
     const bool diskFence = ReadTransaction(FencePath(peer), &persistedFence);
     const bool hasReceipt = ReadTransaction(ReceiptPath(peer), &receipt);
-    // A durable receipt supersedes its matching fence if fence-file cleanup itself was interrupted.
-    if ((memoryFence || diskFence) && !(hasReceipt && (!diskFence || receipt == persistedFence)))
-        return false;
+    // A receipt supersedes only the exact matching fence if fence-file cleanup was interrupted.
+    const bool receiptMatchesMemory = memoryFence && hasReceipt && receipt == memory->second;
+    const bool receiptMatchesDisk = diskFence && hasReceipt && receipt == persistedFence;
+    if ((memoryFence || diskFence) && !(receiptMatchesMemory || receiptMatchesDisk)) return false;
     return Recover();
 }
 void PeerJoined(Peer peer) {
     uint32_t decisionId = 0;
-    if (ReadTransaction(DecisionPath(peer), &decisionId) && decisionId != 0) {
+    if (!ReadTransaction(DecisionPath(peer), &decisionId))
+        ReadTransaction(FencePath(peer), &decisionId);  // the durable fence is enough to recover the decision
+    if (decisionId != 0) {
         Decision decision{decisionId, 1};
         pendingDecisions[peer] = decision;
         net::SendTo(peer, kDecision, &decision, sizeof(decision));
+        net::SendTo(peer, kTradePending, &decisionId, sizeof(decisionId));
         Log("trade: replaying committed transaction %u to returning peer %u", decisionId, peer);
     }
 }
@@ -531,8 +538,19 @@ void Reset() {
     input::Capture(false);
 }
 bool Handle(const net::Message& m, yyc::CInstance* p) {
-    if (m.type < kRequest || (m.type > kDecision && m.type != kInstalledAck)) return false;
-    if (m.type == kRequest && Host() && m.from && m.payload.size() == sizeof(Request)) {
+    if (m.type < kRequest || (m.type > kDecision && m.type != kInstalledAck && m.type != kTradePending)) return false;
+    if (m.type == kTradePending && !Host() && !m.from && m.payload.size() == sizeof(uint32_t)) {
+        uint32_t id = 0;
+        memcpy(&id, m.payload.data(), sizeof(id));
+        if (id != 0) {
+            guestInstalledPending = id;
+            guestInstalledPartner = 0;
+            guestInstalledSteps = 0;
+            StoreGuestPending(id);
+            const Request installed{id, Installed, 0, {}};
+            net::SendTo(0, kRequest, &installed, sizeof(installed));
+        }
+    } else if (m.type == kRequest && Host() && m.from && m.payload.size() == sizeof(Request)) {
         Request r;
         memcpy(&r, m.payload.data(), sizeof(r));
         OnRequest(m.from, r, p);
