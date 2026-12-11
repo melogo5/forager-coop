@@ -37,6 +37,8 @@ bool PlayedWorld();
 std::string TakeNotice();
 
 std::vector<std::pair<uint8_t, std::string>> TradePartners();
+// Number of logical session participants, including temporarily held reconnecting peers.
+int ParticipantCount();
 bool GameMenuOpen(yyc::CInstance* player);
 void RejoinAfterTrade(yyc::CInstance* player);
 Role CurrentRole();
