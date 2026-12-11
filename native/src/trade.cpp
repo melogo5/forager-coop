@@ -256,6 +256,10 @@ void CommitHostBarrier(yyc::CInstance* p) {
     if (!hostBarrier.active || hostBarrier.committed || !pair.id ||
         hostBarrier.images[0].bytes.empty() || hostBarrier.images[1].bytes.empty()) return;
     const auto dir = Guests();
+    for (int side = 0; side < 2; ++side) {
+        hostBarrier.images[side].peerId = pair.peer[side];
+        hostBarrier.images[side].transactionId = pair.id;
+    }
     if (!CommitImages(dir, hostBarrier.images)) {
         Log("trade: transaction %u could not write its durable journal", pair.id);
         Finish(Aborted, p);
