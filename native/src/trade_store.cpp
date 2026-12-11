@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <chrono>
 
 #include "files.h"
 
@@ -40,6 +41,20 @@ bool Read(std::istream& in, Image& image) {
     return in.read(image.guestFile.data(), header[0]) && in.read(reinterpret_cast<char*>(image.bytes.data()), size) &&
            Valid(image);
 }
+
+bool ReadJournal(const fs::path& journal, std::array<Image, 2>& images, bool* readable) {
+    std::ifstream in(journal, std::ios::binary);
+    if (!in) {
+        if (readable) *readable = false;
+        return false;
+    }
+    if (readable) *readable = true;
+    char magic[4];
+    if (!in.read(magic, 4) || std::memcmp(magic, "TRD1", 4) || !Read(in, images[0]) ||
+        !Read(in, images[1]) || in.peek() != EOF || images[0].guestFile == images[1].guestFile)
+        return false;
+    return true;
+}
 }  // namespace
 bool CommitImages(const fs::path& guests, const std::array<Image, 2>& images) {
     std::error_code ec;
@@ -61,13 +76,8 @@ bool InstallImages(const fs::path& guests) {
     const fs::path journal = guests / kJournal;
     std::error_code ec;
     if (!fs::exists(journal, ec)) return !ec;
-    std::ifstream in(journal, std::ios::binary);
-    char magic[4];
     std::array<Image, 2> images;
-    if (!in.read(magic, 4) || std::memcmp(magic, "TRD1", 4) || !Read(in, images[0]) || !Read(in, images[1]) ||
-        in.peek() != EOF || images[0].guestFile == images[1].guestFile)
-        return false;
-    in.close();
+    if (!ReadJournal(journal, images, nullptr)) return false;
     for (const Image& image : images) {
         const auto dest =
             image.guestFile.empty() ? guests.parent_path() / "Data.cin" : guests / fs::u8path(image.guestFile);
@@ -78,6 +88,21 @@ bool InstallImages(const fs::path& guests) {
     }
     return fs::remove(journal, ec) && !ec;
 }
+bool QuarantineInvalidJournal(const fs::path& guests) {
+    if (guests.empty()) return false;
+    const fs::path journal = guests / kJournal;
+    std::error_code ec;
+    if (!fs::exists(journal, ec) || ec) return false;
+    std::array<Image, 2> images;
+    bool readable = false;
+    if (ReadJournal(journal, images, &readable) || !readable) return false;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    fs::path quarantine = journal;
+    quarantine += ".corrupt-" + std::to_string(stamp);
+    fs::rename(journal, quarantine, ec);
+    return !ec;
+}
+
 bool RestoreHostImage(const fs::path& guests) {
     const auto mirror = guests / "trade-host.checkpoint";
     std::error_code ec;
