@@ -69,10 +69,9 @@ std::atomic<bool> g_swapDone{false};
 unsigned g_steps = 0;
 unsigned g_settle = 0;
 
-// Host state: the name and process nonce each guest introduced itself with. These survive a transport
-// reconnect, but are cleared when that logical peer finally leaves the session.
-std::map<net::PeerId, std::string> g_guestNames;  // also retained briefly for late final save messages
-std::set<net::PeerId> g_reservedPeers;             // peers still logically in this session, including held reconnects
+// Host state: names remain reserved for the whole loaded world because the corresponding character files
+// and pending trade/chest recovery records outlive a transport link. A new player must never inherit them.
+std::map<net::PeerId, std::string> g_guestNames;
 std::map<net::PeerId, uint64_t> g_guestNonces;
 
 // Guest process identity: stable across transport reconnects, different after a process restart.
@@ -124,13 +123,11 @@ std::string FileKey(const std::string& name) {
 
 // Host: `name`, or name_2, name_3... if a guest linked now goes by it: two guests never share a character.
 std::string FreeName(const std::string& name, net::PeerId peer) {
-    // Keep reservations for temporarily disconnected and previously introduced guests too. Their character
-    // files outlive the link; reusing the name would make two peers overwrite the same saveData file.
+    // The reservation lasts for this loaded world, not merely while the socket is alive. Guest files,
+    // save fences, and unacknowledged chest/trade outcomes are keyed by this name and can outlive the peer ID.
     const auto taken = [&](const std::string& candidate) {
-        for (const net::PeerId other : g_reservedPeers) {
-            if (other == peer) continue;
-            const auto existing = g_guestNames.find(other);
-            if (existing != g_guestNames.end() && FileKey(existing->second) == FileKey(candidate)) return true;
+        for (const auto& [other, existing] : g_guestNames) {
+            if (other != peer && FileKey(existing) == FileKey(candidate)) return true;
         }
         return false;
     };
@@ -284,10 +281,8 @@ std::string HostGuestName(net::PeerId peer) {
 }
 
 void HostPeerLeft(net::PeerId peer) {
-    // Keep the old name mapping briefly so a final CharacterSave already in the inbox is still attributable.
-    // It no longer reserves the name for a future join, and a duplicate-name save is rejected if a new guest
-    // has already claimed the same file key.
-    g_reservedPeers.erase(peer);
+    // Keep the name reserved for the world lifetime because the character and any durable recovery records
+    // remain on disk. Only the live-process nonce is forgotten after the reconnect hold expires.
     g_guestNonces.erase(peer);
 }
 
@@ -522,7 +517,6 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
             const auto existing = g_guestNames.find(message.from);
             name = existing == g_guestNames.end() ? FreeName(asked, message.from) : existing->second;
         }
-        g_reservedPeers.insert(message.from);
         if (name != asked) {
             Log("character: '%s' is playing already; guest %u plays as '%s'", asked.c_str(), message.from,
                 name.c_str());
@@ -574,7 +568,6 @@ void Reset() {
     g_swapDone = false;
     g_settle = 0;
     g_guestNames.clear();
-    g_reservedPeers.clear();
     g_guestNonces.clear();
 }
 
