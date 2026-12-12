@@ -19,6 +19,7 @@
 #include "session.h"
 #include "character.h"
 #include "chest_pending.h"
+#include "chest_reward.h"
 
 namespace coop::chests {
 
@@ -92,6 +93,7 @@ std::map<int, std::set<net::PeerId>> g_keys;  // host: chest -> logical players 
 std::map<int, ChestMsg> g_keyChests;
 std::map<std::string, std::vector<ChestMsg>> g_refunds;  // host: refusals keyed by stable guest name
 std::map<std::string, std::vector<RewardMsg>> g_rewards;  // host: completed rewards keyed by stable guest name
+RewardReceiptLedger g_appliedRewards;  // guest: rewards already applied, retained across place changes
 
 std::string GuestIdentity(net::PeerId peer) {
     return character::HostGuestName(peer);
@@ -179,23 +181,66 @@ int OpenForReward(yyc::CInstance* chest, yyc::CInstance* player) {
     const int after = NewestReward(player);
     return after > before ? after : 0;
 }
+bool ValidRewardItem(float item) {
+    return std::isfinite(item) && (item == -1.0f || (item >= 0.0f && std::floor(item) == item));
+}
+
+// Set and read back objItemGet's item slot before acknowledging the reward.
+bool SetRewardItem(int drop, float item) {
+    if (drop == 0 || yyc::FindInstance(drop) == nullptr) return false;
+    yyc::RValue value = yyc::Real(item);
+    yyc::SetVar(drop, kSlotItem, &value);
+    yyc::RValue stored{};
+    const bool readable = yyc::GetVar(drop, kSlotItem, &stored);
+    const bool matches = readable && yyc::IsNumber(stored) &&
+                         std::abs(yyc::ToReal(stored) - static_cast<double>(item)) < 0.001;
+    yyc::Free(&stored);
+    return matches;
+}
+
+// The original chest is absent after a place transition. Recreate the game's own pickup object at the
+// guest's current position, using the exact item selected by the host. -1 means the host had no drop.
+bool SpawnRewardDrop(yyc::CInstance* player, float item) {
+    if (player == nullptr || !ValidRewardItem(item)) return false;
+    if (item == -1.0f) return true;
+
+    const double x = yyc::GetBuiltinReal(player, yyc::va::YYVar_x);
+    const double y = yyc::GetBuiltinReal(player, yyc::va::YYVar_y);
+    const double depth = yyc::GetBuiltinReal(player, yyc::va::YYVar_depth);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(depth)) return false;
+
+    const int drop = static_cast<int>(
+        CallReal(player, "instance_create_depth", {x, y, depth, static_cast<double>(kObjItemGet)}));
+    if (drop == 0 || yyc::FindInstance(drop) == nullptr) return false;
+    if (SetRewardItem(drop, item)) return true;
+
+    CallReal(player, "instance_destroy", {static_cast<double>(drop), 0});
+    Log("chests: could not set replayed reward item %.0f on pickup %d", item, drop);
+    return false;
+}
+
 
 void SayKeys(yyc::CInstance* player, int have, int need) {
     const std::string text = "keys in the chest: " + std::to_string(have) + "/" + std::to_string(need);
     stations::Say(player, text.c_str());
 }
 
+RewardReceiptKey ReceiptKey(const ChestMsg& msg) { return {msg.hostId, msg.object, msg.x, msg.y}; }
+
 bool SameChest(const ChestMsg& a, const ChestMsg& b) {
-    return a.hostId == b.hostId && a.object == b.object && std::abs(a.x - b.x) <= 1.0f &&
-           std::abs(a.y - b.y) <= 1.0f;
+    return SameRewardReceipt(ReceiptKey(a), ReceiptKey(b));
 }
 
-// Guest: forgets the pending entry for a local chest (put in or refused), so a later refusal cannot refund twice.
-void ForgetPending(int local) {
-    g_pendingKey.erase(std::remove_if(g_pendingKey.begin(), g_pendingKey.end(),
-                                      [local](const PendingKey& pending) { return pending.local == local; }),
-                       g_pendingKey.end());
-    g_keyGiven.erase(local);
+// Guest: a completed reward or refusal resolves this exact pending contribution, even if its local chest is gone.
+void ForgetPending(const ChestMsg& msg) {
+    for (auto it = g_pendingKey.begin(); it != g_pendingKey.end();) {
+        if (SameChest(it->chest, msg)) {
+            g_keyGiven.erase(it->local);
+            it = g_pendingKey.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 // Guest: the host could not use the key we put in (no such chest there, or it was already open). Give the key back
@@ -521,24 +566,50 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
             }
             return true;
         }
-        case kChestReward: {  // every key is in: open ours, and its reward is the host's
+        case kChestReward: {  // every key is in: open ours, or recreate the recorded pickup if the chest is gone
             RewardMsg msg{};
-            if (!Read(message, &msg) || !ValidChest(msg.chest) || !std::isfinite(msg.item)) return true;
-            WithChest(localPlayer, msg.chest, [localPlayer, msg](int local) {
-                ForgetPending(local);
+            if (!Read(message, &msg) || !ValidChest(msg.chest) || !ValidRewardItem(msg.item)) return true;
+            const RewardReceiptKey receipt = ReceiptKey(msg.chest);
+            WithChest(localPlayer, msg.chest, [localPlayer, msg, receipt](int local) {
+                if (g_appliedRewards.Contains(receipt)) {
+                    net::Send(kChestRewardAck, &msg.chest, sizeof(msg.chest));
+                    return;
+                }
+                ForgetPending(msg.chest);
                 if (!Opened(local)) {
                     CallScript(kScriptGainItem, localPlayer, kKeyItem);  // the key its opening takes
                     const int reward = OpenForReward(yyc::FindInstance(local), localPlayer);
-                    if (reward != 0 && msg.item >= 0) {
-                        yyc::RValue item = yyc::Real(msg.item);
-                        yyc::SetVar(reward, kSlotItem, &item);
+                    if (msg.item >= 0) {
+                        if (reward != 0) {
+                            if (!SetRewardItem(reward, msg.item)) {
+                                CallReal(localPlayer, "instance_destroy", {static_cast<double>(reward), 0});
+                                if (!SpawnRewardDrop(localPlayer, msg.item)) return;
+                            }
+                        } else if (!SpawnRewardDrop(localPlayer, msg.item)) {
+                            return;
+                        }
                     }
                     Log("chests: chest %d at (%.0f, %.0f) opened for everyone - reward item %.0f", msg.chest.object,
                         msg.chest.x, msg.chest.y, msg.item);
                 }
-                // A duplicate reward only repeats its acknowledgement; it never grants the item twice.
+                g_appliedRewards.MarkApplied(receipt);
+                // Acknowledge only after the reward pickup exists with the host-selected item.
                 net::Send(kChestRewardAck, &msg.chest, sizeof(msg.chest));
-            }, [] {});
+            }, [localPlayer, msg, receipt] {
+                if (g_appliedRewards.Contains(receipt)) {
+                    net::Send(kChestRewardAck, &msg.chest, sizeof(msg.chest));
+                    return;
+                }
+                ForgetPending(msg.chest);
+                if (!SpawnRewardDrop(localPlayer, msg.item)) {
+                    Log("chests: could not apply replayed reward for chest %d - host will retry", msg.chest.hostId);
+                    return;
+                }
+                g_appliedRewards.MarkApplied(receipt);
+                Log("chests: original chest is gone; replayed reward item %.0f at the guest's current position",
+                    msg.item);
+                net::Send(kChestRewardAck, &msg.chest, sizeof(msg.chest));
+            });
             return true;
         }
         default:
@@ -616,5 +687,7 @@ void Reset(yyc::CInstance* localPlayer) {
     g_steps = 0;
     g_opening = false;
 }
+
+void ForgetRewardReceipts() { g_appliedRewards.Clear(); }
 
 }  // namespace coop::chests

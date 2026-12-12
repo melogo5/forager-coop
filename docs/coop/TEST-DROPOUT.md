@@ -14,7 +14,7 @@ CI, only on two real PCs in the game.
 | Steam silence | **30 s** | `net.cpp` `CheckSteamLinks` | A Steam link with nothing heard this long is closed |
 | Steam greeting | **20 s** | `net.cpp` `kGreetMs` | A link that never greets is closed |
 | Steam grace | **30 s** | `net.cpp` `kSteamGraceMs` | No silence check on a brand-new link |
-| Keepalive ping | **1 s** | `net.cpp` `kPingEveryMs` | Pings down each Steam link; also marks the link as heard |
+| Keepalive ping | **1 s** | `net.cpp` `kPingEveryMs` | Sends a ping down each Steam link; only inbound peer traffic refreshes the heard timestamp used by liveness checks |
 | TCP connect timeout | **3 s** | `net.cpp` `kConnectMs` | A join gives up on an unreachable host and retries every 1 s |
 | Peer id memory | **30 s** | `net.cpp` `kPeerIdMemoryMs` | Host: a guest that dropped keeps its peer id for a reconnect |
 | Peer state hold | ~**30 s** (`kPeerLeftGraceSteps` 1800) | `session.cpp` | Host: the peer's puppet, stations and chest keys are retained for the reconnect window |
@@ -177,5 +177,6 @@ Run these after the basic dropout cases. They require a fresh test world and at 
 | D18 | Chest reward while offline | Contribute a key, disconnect, and reconnect around the chest completion boundary. | A completed reward or exact refund is replayed after reconnect. Duplicate packets do not grant duplicate items. |
 | D19 | Trade commit interruption | Drop the guest connection immediately after the host commits the journal, then reconnect or restart the guest. | The committed decision is replayed; the older guest save is fenced; Installed is retried until acknowledged. Neither side freezes while waiting. |
 | D20 | Clean host exit | Have the host use Save and exit to menu while the guest is connected. | The guest receives the clean goodbye and stops reopening Steam links to the departed host. |
+| D21 | Reward replay after host changes place | Guest contributes a key and disconnects. Host completes that chest, changes to a different shared place, and then the guest reconnects. | Even though the original chest is absent, the recorded item pickup appears at the guest's current position exactly once; the host receives the reward acknowledgement and stops replaying it. |
 
 The peer-state hold is measured in game steps, while the Steam peer-ID memory and silence checks use wall-clock time. Record actual timestamps from both logs; do not infer the precise expiration order from the requested Wi-Fi outage duration alone.

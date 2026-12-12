@@ -58,6 +58,12 @@ jobs:
           & $chest
           if ($LASTEXITCODE -ne 0) { throw 'chest_pending_test failed' }
 
+          $chestReward = Join-Path $env:RUNNER_TEMP 'chest_reward_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\chest_reward_test.cpp /Fe:$chestReward
+          if ($LASTEXITCODE -ne 0) { throw 'chest_reward_test compilation failed' }
+          & $chestReward
+          if ($LASTEXITCODE -ne 0) { throw 'chest_reward_test failed' }
+
       - uses: actions/upload-artifact@v4
         with:
           name: version.dll

@@ -989,6 +989,7 @@ void Leave() {
     fishing::Reset();
     skills::Reset();
     chests::Reset();
+    chests::ForgetRewardReceipts();
     reconcile::Reset();
     look::Reset();
     interiors::Reset();

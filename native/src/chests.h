@@ -29,6 +29,9 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer);
 void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer);
 void OnPeerJoined(net::PeerId peer);
 
+// Clear per-session delivery receipts after the session has fully ended (not on room/place resets).
+void ForgetRewardReceipts();
+
 void Reset(yyc::CInstance* localPlayer = nullptr);
 
 }  // namespace coop::chests
