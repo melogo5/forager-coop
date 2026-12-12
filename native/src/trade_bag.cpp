@@ -8,6 +8,7 @@
 
 #include "files.h"
 #include "log.h"
+#include "stations.h"
 #include "trade_capture.h"
 #include "world.h"
 
@@ -164,7 +165,7 @@ bool MakeInventory(yyc::CInstance* p, int id, yyc::RValue& original, const Offer
 // instances. Only a directory created by this feature can be reclaimed after a crash.
 HANDLE scratchLock = INVALID_HANDLE_VALUE;
 int scratchNumber = -1;
-bool ReserveScratch() {
+bool ReserveScratch(yyc::CInstance* player) {
     if (scratchLock != INVALID_HANDLE_VALUE) return true;
     const fs::path root = fs::path(world::GuestSlotPath()).parent_path();
     if (root.empty()) return false;
@@ -184,9 +185,10 @@ bool ReserveScratch() {
         // The marker proves this is a directory owned by the trade scratch allocator. Once its
         // exclusive lock is held, anything left inside is from a completed or crashed session.
         // Reclaim it before reuse; never touch unmarked saveData directories.
+        bool reclaimed = false;
         for (fs::directory_iterator it(candidate, ec), end; !ec && it != end; it.increment(ec)) {
             if (it->path() == marker) continue;
-            fs::remove_all(it->path(), ec);
+            reclaimed = fs::remove_all(it->path(), ec) > 0 || reclaimed;
         }
         if (ec) {
             CloseHandle(lock);
@@ -194,6 +196,8 @@ bool ReserveScratch() {
         }
         scratchLock = lock;
         scratchNumber = number;
+        if (reclaimed && player != nullptr)
+            stations::Say(player, "trade: cleared a leftover temporary save slot");
         return true;
     }
     return false;
@@ -210,7 +214,7 @@ void SaveProjectedSlot(yyc::CInstance* p, Bytes* image, yyc::RValue old) {
     }
 }
 Bytes StageSave(yyc::CInstance* p) {
-    if (!InstallCapture() || !ReserveScratch()) return {};
+    if (!InstallCapture() || !ReserveScratch(p)) return {};
     auto* slot = yyc::GlobalVar(yyc::slot::saveFile);
     if (!slot || !yyc::IsNumber(*slot)) return {};
     auto old = *slot;
