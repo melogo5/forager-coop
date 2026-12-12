@@ -733,6 +733,14 @@ bool RememberedSteamPeer(PeerId peer) {
     for (const auto& entry : g_steamPeerIds) {
         if (entry.second.id == peer && now - entry.second.at < kPeerIdMemoryMs) return true;
     }
+    // LiveConnections deliberately stops reporting a silent Steam link at the liveness deadline, just before
+    // CheckSteamLinks necessarily runs Close() on its receive thread. Treat that still-listed silent connection
+    // as remembered too, so TrackPeers cannot remove its state in the narrow pre-close window.
+    for (const auto& connection : g_connections) {
+        if (connection->steamId != 0 && connection->id == peer && connection->active &&
+            !connection->saidBye && now - connection->heard.load() > kSteamSilentMs)
+            return true;
+    }
     return false;
 }
 
