@@ -582,6 +582,7 @@ void Reset() {
     guestInstalledPending = Host() ? 0 : LoadGuestPending();
     guestInstalledPartner = 0;
     guestInstalledSteps = decisionRetrySteps = 0;
+    barrierCooldownUntil = {};
     ReleaseScratch();
     ResetCapture();
     ClearView({});
