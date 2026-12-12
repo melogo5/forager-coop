@@ -1,4 +1,4 @@
-// The guest's own character, kept by the host next to its world (saveDataN/coop_guests/<name>.json).
+// The guest's own character, kept by the host next to its world (saveDataN/coop_guests/<name>.cin).
 // On join the guest introduces itself; the host answers with the stored character (or "new") before
 // sending the world. While loading the host's world the guest swaps the host's character for its own;
 // a new guest keeps the fresh player objPlayer starts with. The guest uploads its character periodically.
@@ -20,11 +20,11 @@ std::string SavedGuestName();
 std::string OwnName();
 void SetGuestName(const std::string& name);
 
-// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Kept after the guest leaves:
-// its last upload may still be in the inbox.
+// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Kept for the loaded world
+// lifetime so offline character files and pending recovery records cannot be claimed by another guest.
 std::string HostGuestName(net::PeerId peer);
 bool Introduced(net::PeerId peer);
-// Host: forget a guest only after its reconnect hold expires or it leaves cleanly.
+// Host: end the process-level reconnect identity after the peer's hold expires; keep its name reserved for this world.
 void HostPeerLeft(net::PeerId peer);
 
 // Host: <save area>/saveData<current slot>/coop_guests/<name><extension>, for more of the guest's data.
