@@ -86,6 +86,7 @@ struct GuestBarrierState {
     Clock::time_point deadline{};
 };
 HostBarrier hostBarrier;
+Clock::time_point barrierCooldownUntil{};
 GuestBarrierState guestBarrier;
 uint32_t serial = GetTickCount() ^ (GetCurrentProcessId() * 0x9E3779B9u);
 std::map<Peer, uint32_t> saveFence;
@@ -203,6 +204,8 @@ void Notify(int side, Status state, yyc::CInstance* p) {
 }
 void Finish(Status state, yyc::CInstance* p) {
     if (!pair.id) return;
+    if (state == Aborted && hostBarrier.active && !hostBarrier.committed)
+        barrierCooldownUntil = Clock::now() + std::chrono::seconds(5);
     Notify(0, state, p);
     Notify(1, state, p);
     pair = {};
@@ -350,8 +353,8 @@ void OnRequest(Peer from, const Request& r, yyc::CInstance* p) {
     }
     if ((r.action == OfferItem || r.action == GiftItem) && !r.id) {
         if (r.other == from || !ValidOffer(r.offer)) return;
-        if (pair.id || saveFence.count(from) || saveFence.count(r.other) || (r.other && !Present(r.other)) ||
-            !Recover()) {
+        if (pair.id || Clock::now() < barrierCooldownUntil || saveFence.count(from) || saveFence.count(r.other) ||
+            (r.other && !Present(r.other)) || !Recover()) {
             View msg{0, Busy, r.other, {}, {}};
             if (from)
                 net::SendTo(from, kView, &msg, sizeof(msg));
