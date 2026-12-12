@@ -20,11 +20,11 @@ std::string SavedGuestName();
 std::string OwnName();
 void SetGuestName(const std::string& name);
 
-// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Kept briefly after final
-// departure so a save already in the inbox is still attributable; the name reservation ends with the reconnect hold.
+// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Reserved while the peer
+// is active or in the reconnect hold; after final departure the mapping is cleared but the character file remains.
 std::string HostGuestName(net::PeerId peer);
 bool Introduced(net::PeerId peer);
-// Host: release the peer's name reservation after its reconnect hold expires or it leaves cleanly.
+// Host: release the peer's name reservation and process nonce after final peer-left handling.
 void HostPeerLeft(net::PeerId peer);
 
 // Host: <save area>/saveData<current slot>/coop_guests/<name><extension>, for more of the guest's data.
