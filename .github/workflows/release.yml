@@ -40,6 +40,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ env.RELEASE_TAG }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           $tagCommit = git rev-parse --verify "refs/tags/$env:TAG^{commit}" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -53,8 +54,25 @@ jobs:
           $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
           $heading = '(?m)^## ' + [regex]::Escape($env:TAG) + '[ \t]*\r?\n'
           $m = [regex]::Match($changelog, $heading + '(?s)(.*?)(?=^## |\z)', 'Multiline')
+
+          # A manually selected tag can predate its changelog entry. In that case, read the
+          # current default-branch changelog, but keep building the exact checked-out tag.
           if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) {
-            throw "CHANGELOG.md has no '## $env:TAG' section. Write what changed for players there, then tag again."
+            Write-Host "No '## $env:TAG' section in the tagged commit; checking the default branch changelog."
+            git fetch origin $env:DEFAULT_BRANCH --no-tags
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not fetch default branch '$env:DEFAULT_BRANCH' for release notes."
+            }
+            $remoteChangelog = git show 'FETCH_HEAD:CHANGELOG.md'
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not read CHANGELOG.md from default branch '$env:DEFAULT_BRANCH'."
+            }
+            $changelog = $remoteChangelog -join "\n"
+            $m = [regex]::Match($changelog, $heading + '(?s)(.*?)(?=^## |\z)', 'Multiline')
+          }
+
+          if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) {
+            throw "CHANGELOG.md has no non-empty '## $env:TAG' section in the tagged commit or default branch."
           }
           $m.Groups[1].Value.Trim() | Set-Content "$env:RUNNER_TEMP/changes.md" -Encoding utf8
 
