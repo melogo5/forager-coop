@@ -11,7 +11,7 @@ One line per change; group related fixes into one line.
 - Reconnects restore the guest character, current shared room and pending trade result after a crash or dropped link.
 - Trade commits use a non-blocking prepare barrier and remain protected until each guest confirms the committed character was installed.
 - Chest keys are returned safely on place changes, and completed chest rewards are replayed after reconnects.
-- Trade, reconnect and recovery UI text is English. The network protocol is version 30.
+- Trade, reconnect and recovery UI text is English. Orphaned temporary trade checkpoints are reclaimed safely with a notice. The network protocol is version 30.
 
 ## v0.2.0
 
