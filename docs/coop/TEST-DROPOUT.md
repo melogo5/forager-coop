@@ -57,21 +57,23 @@ PASS / PARTIAL / FAIL per case, using the logs and what both players see.
 - `steam: P2P session with <id> failed (error N)` **may** appear. Steam emits it on its own; it is informational
   and is not a failure. Only the `reconnecting` / new-peer lines mean the link was torn down.
 
-**Expected on a longer dropout (5–10 s)**:
+**Expected on a longer dropout (5–30 s)**:
 
-- Guest: `net: Steam link to the host is gone - reconnecting`, then traffic resumes.
-- Host: `session: player N's link is gone - holding its state`, and then **no** `session: player N left`. When
-  the guest's frames arrive again, either the old link is reused (no `connected through Steam` line at all) or a
-  new link logs `net: guest N connected through Steam (<id>) - back after a dropout` with the **same N**.
-- A `connected through Steam` line **without** `- back after a dropout`, or a peer id different from the one the
-  guest had before the drop, is a FAIL: record both ids and the host lines around them.
-- Guest: still **no** `session: peer gone` (offline stayed under the 10 s grace).
+- Guest: `net: Steam link to the host is gone - reconnecting`, then traffic resumes when the P2P path is available.
+- Host: `session: player N's link is gone - holding its state`, and then **no** `session: player N left` while the
+  logical peer hold remains active. When the guest's frames arrive again, either the old link is reused (no
+  `connected through Steam` line at all) or a new link reuses the **same N**.
+- A returning guest that receives a different peer id before the hold expires is a FAIL: record both ids and the
+  host log lines around them.
+- Guest: still **no** `session: peer gone`; the offline grace is now approximately 30 seconds, not 10.
 
-**Expected past the grace (over ~10 s)**:
+**Expected past the 30 s offline grace**:
 
-- `session: peer gone` on the guest, followed by a re-sync. The session continues; this is the old behaviour and
-  is acceptable for an outage this long.
-- Host: `session: player N left` once the hold is over. The guest comes back as a new peer and re-syncs.
+- Guest: at approximately 30 seconds without a live link, the session cleans up its offline replicas and returns to
+  the main menu (`the host is gone`). It does not remain in the session waiting indefinitely for an automatic
+  re-sync; the player must rejoin through the lobby/invite.
+- Host: after its logical peer hold expires, `session: player N left` is logged and the remembered peer id can
+  expire too. A later join is a new logical peer and must complete the fresh character/world handshake.
 
 **Expected past the give-up (over ~30 s)**:
 
@@ -91,9 +93,9 @@ Run them in order; each one starts from a connected session with the network bac
 | D2 | Steam | guest | 2 s | The target case: no `reconnecting`, no new peer, no `peer gone` |
 | D3 | Steam | guest | 4 s | Still nothing — under the 5 s retry |
 | D4 | Steam | guest | 6 s | `reconnecting` on the guest; host holds the peer (`player N's link is gone`), no `player N left`, same id; **no** `peer gone` |
-| D5 | Steam | guest | 9 s | Same as D4, just under the 10 s grace; if `peer gone` or `player N left` appears here, a grace is too tight in practice |
-| D6 | Steam | guest | 12 s | `peer gone` expected; session continues, world re-syncs |
-| D7 | Steam | guest | 35 s | Guest returns to the menu with `the host is gone` |
+| D5 | Steam | guest | 9 s | Same as D4; still under the ~30 s offline grace. An early `peer gone` or `player N left` indicates premature cleanup |
+| D6 | Steam | guest | 20 s | Still inside the ~30 s offline grace: peer state and character identity remain held; rejoin should restore the current world without a `peer gone` reset |
+| D7 | Steam | guest | 35 s | Guest reaches the ~30 s give-up boundary and returns to the menu with `the host is gone`; a later join is a fresh handshake |
 | D8 | Steam | host | 2 s | Guest sees no interruption; no `reconnecting` on the guest |
 | D9 | Steam | host | 6 s | Guest may reconnect; host keeps peer N (hold line, no `player N left`); guest stays in session |
 | D10 | Steam | guest | 5 × 2 s, 15 s apart | One continuous session through all five |
@@ -132,16 +134,17 @@ Check both screens, then answer yes/no:
 
 These are open questions, not known answers:
 
-- Does the reconnecting guest really keep its puppet, stations and chest keys? The host now remembers the peer id
-  for 30 s and holds the peer's state for ~10 s, so a 6–9 s dropout should end with no `player N left` at all.
-  Watch for the hold expiring before the guest's frames arrive, and for the host's ~30 s hold and the guest's own
-  ~10 s grace (`peer gone`) expiring at nearly the same moment.
+- Does the reconnecting guest really keep its puppet, stations and chest keys? The host remembers the Steam peer id
+  for 30 s of wall-clock time and holds logical peer state for ~30 s of game steps. The guest's offline grace and
+  give-up timers are also ~30 s of game steps. A 6–20 s dropout should therefore recover without a `peer gone`
+  reset, provided the actual game-step and wall-clock windows have not expired. Record both logs; the timers do not
+  share a clock.
 - Which of the two reconnect shapes happens: the old Steam link survives (only the guest's sends failed) and the
   session resumes with no `connected through Steam` line, or the host's link died too and the remembered id makes
   the new link log `- back after a dropout`. Both should keep the same peer id; the logs should say which.
 - Is the 5 s send retry in practice enough for a 2 s Wi-Fi dropout, including the time the router takes to
   reassociate the client?
-- Is the 10 s grace the right size — does `peer gone` ever appear for an outage shorter than 10 s?
+- Does `peer gone` appear before the guest's ~30 s offline grace expires, or does it fail to run at the boundary?
 - Is host-side loss symmetric? The host has no `reconnecting` path: it waits for the guest, or its own link
   fails and the guest's reconnect lands on a new peer.
 

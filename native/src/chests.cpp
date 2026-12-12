@@ -18,6 +18,7 @@
 #include "sync.h"
 #include "session.h"
 #include "character.h"
+#include "chest_pending.h"
 
 namespace coop::chests {
 
@@ -296,14 +297,18 @@ void OpenKeyChest(yyc::CInstance* self, yyc::CInstance* player, int id) {
         g_orig[0](self, player);  // the game says a key is needed
         return;
     }
+    // A pending entry is the only way to match a later refusal to this local chest. Never evict one after
+    // consuming a key: refuse this contribution before inventory or chest state changes instead.
+    if (!IsHost() && !CanQueuePendingKey(g_pendingKey.size())) {
+        stations::Say(player, "too many pending chest keys - wait for the host");
+        return;
+    }
     CallScript(kScriptRemoveItem, player, kKeyItem);
     g_keyGiven.insert(id);
     const ChestMsg msg = Describe(self, id);
     if (IsHost()) {
         AddKey(player, id, msg, net::kHostPeer);
     } else {
-        constexpr size_t kMaxPendingKeys = 64;  // a flood must not grow this for ever
-        if (g_pendingKey.size() >= kMaxPendingKeys) g_pendingKey.erase(g_pendingKey.begin());
         g_pendingKey.push_back(PendingKey{msg, id});
         net::Send(kChestKey, &msg, sizeof(msg));
         Log("chests: put a key in chest %d at (%.0f, %.0f)", msg.object, msg.x, msg.y);

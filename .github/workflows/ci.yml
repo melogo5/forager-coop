@@ -52,6 +52,12 @@ jobs:
           & $trade
           if ($LASTEXITCODE -ne 0) { throw 'trade_test failed' }
 
+          $chest = Join-Path $env:RUNNER_TEMP 'chest_pending_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\chest_pending_test.cpp /Fe:$chest
+          if ($LASTEXITCODE -ne 0) { throw 'chest_pending_test compilation failed' }
+          & $chest
+          if ($LASTEXITCODE -ne 0) { throw 'chest_pending_test failed' }
+
       - uses: actions/upload-artifact@v4
         with:
           name: version.dll
