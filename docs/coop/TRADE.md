@@ -29,7 +29,7 @@ The host journal is installed before normal character loading. A valid interrupt
 
 The host keeps durable per-peer commit fences and decision records until the guest confirms that its committed character was installed. A reconnecting guest receives the host's stored character first, then the pending transaction marker, and can acknowledge the already-committed character even after restarting the game. A pre-commit character upload cannot overwrite the committed image.
 
-Trade checkpoint work uses a marked save slot in the 90–98 range. Orphaned contents are reclaimed the next time the allocator takes that marked slot under its exclusive lock. Files in ordinary save slots and unmarked `saveData` directories are never cleaned up by this allocator.
+Trade checkpoint work uses a marked save slot in the 90–98 range. Orphaned contents are reclaimed the next time the allocator takes that marked slot under its exclusive lock, and the player sees a notice when this happens. Files in ordinary save slots and unmarked `saveData` directories are never cleaned up by this allocator.
 
 ## Compatibility and verification
 
