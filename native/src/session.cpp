@@ -757,9 +757,9 @@ void Tick(yyc::CInstance* localPlayer) {
     if (!connected) {
         HandleMessages(localPlayer);  // what arrived before the link went, e.g. the host saying goodbye
         ++g_offlineSteps;
-        // A link can come back (a relay hiccup, a short alt-tab): keep the session state for a few seconds, so a
-        // reconnect does not start with every replica, station and chest forgotten. The state is reset once if the
-        // silence lasts, and the guest still goes to the menu at kGuestGiveUpSteps.
+        // A link can come back after the liveness timeout: keep the session state for the full offline grace
+        // window, so a reconnect does not start with every replica, station and chest forgotten. The state is reset
+        // once if the silence lasts, and the guest goes to the menu at kGuestGiveUpSteps.
         if (g_hadPeer && !g_offlineWiped && g_offlineSteps >= kOfflineGraceSteps) {
             Log("session: peer gone");
             g_offlineWiped = true;
