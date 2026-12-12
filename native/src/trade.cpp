@@ -486,18 +486,40 @@ bool BeforeLoad() {
     const auto dir = Guests();
     if (dir.empty()) return true;
     if (!InstallImages(dir)) {
-        if (!QuarantineInvalidJournal(dir)) return false;
+        if (!QuarantineInvalidJournal(dir)) {
+            Log("trade: a pending trade could not be recovered; refusing to load the save slot");
+            std::thread([] {
+                MessageBoxW(nullptr,
+                            L"Forager co-op could not safely recover the pending trade. The save was not loaded "
+                            L"or changed. Check the free disk space and save-folder permissions, then retry. "
+                            L"The trade journal was kept for recovery.",
+                            L"Forager co-op - trade recovery failed",
+                            MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+            }).detach();
+            return false;
+        }
         Log("trade: invalid trade journal quarantined; loading the untouched save slot");
         std::thread([] {
             MessageBoxW(nullptr,
-                        L"Forager co-op found an invalid interrupted-trade journal. The journal was moved to a "
-                        L".corrupt file and the existing save slot will be loaded. The trade was not applied.",
+                        L"Forager co-op found an invalid interrupted-trade journal. The journal and its stale "
+                        L"checkpoint were moved to .corrupt files. The untouched save slot will be loaded; "
+                        L"the incomplete trade was not applied.",
                         L"Forager co-op - trade recovery", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
         }).detach();
         TrackHostSaves({});
         return true;
     }
-    if (!RestoreHostImage(dir)) return false;
+    if (!RestoreHostImage(dir)) {
+        Log("trade: host save checkpoint could not be restored; refusing to load the save slot");
+        std::thread([] {
+            MessageBoxW(nullptr,
+                        L"Forager co-op could not restore the host save checkpoint. The save was not loaded or "
+                        L"changed. Check the free disk space and save-folder permissions, then retry.",
+                        L"Forager co-op - trade recovery failed",
+                        MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        }).detach();
+        return false;
+    }
     TrackHostSaves({});
     return true;
 }
@@ -789,7 +811,7 @@ void Draw(yyc::CInstance* p) {
     const std::string rows[] = {
         "partner   " + partnerName,
         ValidOffer(own)
-            ? "slot " + std::to_string(own.stack.slot + 1) + "   Item #" + std::to_string(own.stack.item)
+            ? "slot " + std::to_string(own.stack.slot + 1) + "   item #" + std::to_string(own.stack.item)
             : (view.id && giftMode ? "incoming gift" : "no stack"),
         "amount   " + std::to_string(own.amount) + " / " + std::to_string(own.stack.count),
         confirmed               ? "ready"
