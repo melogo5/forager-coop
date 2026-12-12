@@ -596,12 +596,19 @@ bool Handle(const net::Message& m, yyc::CInstance* p) {
         uint32_t id = 0;
         memcpy(&id, m.payload.data(), sizeof(id));
         if (id != 0) {
-            guestInstalledPending = id;
-            guestInstalledPartner = 0;
-            guestInstalledSteps = 0;
-            StoreGuestPending(id);
-            const Request installed{id, Installed, 0, {}};
-            net::SendTo(0, kRequest, &installed, sizeof(installed));
+            // A pending-commit replay can race a delayed decision frame. If this process is still holding
+            // the matching prepare checkpoint, apply that committed image before acknowledging installation.
+            // Otherwise this is an idempotent replay after the save was already installed or after a fresh join.
+            if (guestBarrier.active && guestBarrier.view.id == id) {
+                ApplyGuestDecision(Decision{id, 1}, p);
+            } else {
+                guestInstalledPending = id;
+                guestInstalledPartner = 0;
+                guestInstalledSteps = 0;
+                StoreGuestPending(id);
+                const Request installed{id, Installed, 0, {}};
+                net::SendTo(0, kRequest, &installed, sizeof(installed));
+            }
         }
     } else if (m.type == kRequest && Host() && m.from && m.payload.size() == sizeof(Request)) {
         Request r;
