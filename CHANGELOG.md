@@ -6,19 +6,14 @@ GitHub release, and the same text goes into the Steam Workshop changenote (see `
 Write it for players: what they can do now and what works that did not, not which commits or PRs did it.
 One line per change; group related fixes into one line.
 
-## v0.2.1-testing
+## v0.1.7-testing
 
 check : https://github.com/melogo5/forager-coop/pull/11
-
-## v0.2.1
 
 - Reconnects restore the guest character, current shared room and pending trade result after a crash or dropped link.
 - Trade commits use a non-blocking prepare barrier and remain protected until each guest confirms the committed character was installed.
 - Chest keys are returned safely on place changes, and completed chest rewards are replayed after reconnects.
 - Trade, reconnect and recovery UI text is English. Orphaned temporary trade checkpoints are reclaimed safely with a notice. The network protocol is version 30.
-
-## v0.2.0
-
 - Quality of life: while a guest's link is down the screen says so ("connection lost - reconnecting"), so a short
   dropout no longer looks like the game freezing; the notice clears itself when the link is back. Esc closes the
   Void portal choice as "stay".
