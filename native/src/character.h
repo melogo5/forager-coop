@@ -20,11 +20,11 @@ std::string SavedGuestName();
 std::string OwnName();
 void SetGuestName(const std::string& name);
 
-// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Kept for the loaded world
-// lifetime so offline character files and pending recovery records cannot be claimed by another guest.
+// Host: the name guest `peer` introduced itself with ("guest" if it has not yet). Kept briefly after final
+// departure so a save already in the inbox is still attributable; the name reservation ends with the reconnect hold.
 std::string HostGuestName(net::PeerId peer);
 bool Introduced(net::PeerId peer);
-// Host: end the process-level reconnect identity after the peer's hold expires; keep its name reserved for this world.
+// Host: release the peer's name reservation after its reconnect hold expires or it leaves cleanly.
 void HostPeerLeft(net::PeerId peer);
 
 // Host: <save area>/saveData<current slot>/coop_guests/<name><extension>, for more of the guest's data.
