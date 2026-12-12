@@ -298,9 +298,13 @@ bool SendHostOutboxTo(net::PeerId peer, const std::string& identity) {
 }
 
 void RetryHostOutboxes() {
+    if (!EnsureHostWorldId()) return;
     for (const net::PeerId peer : net::Peers()) {
         if (!character::Introduced(peer)) continue;
         const std::string identity = GuestIdentity(peer);
+        if (!LoadHostOutbox(identity)) continue;
+        // The id is tiny and idempotent; resend it so a transiently lost greeting cannot strand a guest.
+        net::SendTo(peer, kChestWorldId, g_worldId.bytes.data(), g_worldId.bytes.size());
         const auto refunds = g_refunds.find(identity);
         const auto rewards = g_rewards.find(identity);
         const bool hasRefunds = refunds != g_refunds.end() && !refunds->second.empty();
@@ -477,6 +481,8 @@ void RefundKey(yyc::CInstance* player, const ChestMsg& msg) {
     }
     const PendingKey old = *pending;
     g_pendingKey.erase(pending);
+    // Commit the receipt before granting the item so replay cannot double-refund. The game's inventory save
+    // and this journal are separate stores; a crash between this commit and GainItem can still lose the key.
     g_refundReceipts.push_back(msg);
     if (!SaveGuestRecovery()) {
         g_pendingKey.push_back(old);
@@ -544,6 +550,8 @@ void OpenForEveryone(yyc::CInstance* localPlayer, int chestId, const ChestMsg& m
         if (std::none_of(pending.begin(), pending.end(),
                          [&msg](const RewardMsg& old) { return SameChest(old.chest, msg); }))
             pending.push_back(out);
+        // The chest-open effect and this outbox are separate stores. A successful write is durable before send,
+        // but a process crash after opening and before this write can still lose this guest's reward.
         if (!SaveHostOutbox(identity)) {
             Log("chests: could not persist reward outbox for guest '%s' (chest %d)", identity.c_str(), msg.object);
             continue;
@@ -595,7 +603,8 @@ void OpenKeyChest(yyc::CInstance* self, yyc::CInstance* player, int id) {
             stations::Say(player, "too many pending chest keys - wait for the host");
             return;
         }
-        // Save the exact chest identity before consuming or sending the contribution.
+        // Save the exact chest identity before sending. The game inventory and this file are separate stores,
+        // so no cross-store exactly-once guarantee is possible if the process dies mid-transition.
         CallScript(kScriptRemoveItem, player, kKeyItem);
         g_pendingKey.push_back(PendingKey{msg, id});
         if (!SaveGuestRecovery()) {
@@ -778,10 +787,10 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
                     g_worldIdValid = false;
                     return true;
                 }
+                // Replay on a new world greeting. Same-world reconnects are retried by the regular guest tick.
+                for (const PendingKey& pending : g_pendingKey)
+                    net::Send(kChestKey, &pending.chest, sizeof(pending.chest));
             }
-            // Host deduplicates repeated contributions and checks final outbox decisions before reopening.
-            for (const PendingKey& pending : g_pendingKey)
-                net::Send(kChestKey, &pending.chest, sizeof(pending.chest));
             return true;
         }
         case kChestMoved: {

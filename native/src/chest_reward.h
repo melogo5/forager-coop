@@ -36,12 +36,6 @@ public:
 
     const std::vector<RewardReceiptKey>& Entries() const noexcept { return applied_; }
 
-    void RemoveApplied(const RewardReceiptKey& key) noexcept {
-        applied_.erase(std::remove_if(applied_.begin(), applied_.end(),
-                                       [&key](const RewardReceiptKey& old) { return SameRewardReceipt(old, key); }),
-                       applied_.end());
-    }
-
 private:
     std::vector<RewardReceiptKey> applied_;
 };
