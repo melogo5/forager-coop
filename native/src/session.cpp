@@ -533,7 +533,6 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         g_peerMissingSince.erase(peer);
         Log("session: player %u left", peer);
         trade::PeerLeft(peer);
-        if (g_role == Role::kHost) character::HostPeerLeft(peer);
         g_versions.erase(peer);
         g_remotes.erase(peer);
         puppet::Destroy(localPlayer, peer);
@@ -544,6 +543,8 @@ void TrackPeers(yyc::CInstance* localPlayer, const std::vector<net::PeerId>& pee
         stations::OnPeerLeft(peer);
         puzzles::OnPeerLeft();
         chests::OnPeerLeft(localPlayer, peer);
+        // Chest refunds still need the old stable guest name; release it only after that departure handling.
+        character::HostPeerLeft(peer);
     }
     g_peers = present;
 }
