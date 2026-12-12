@@ -520,7 +520,9 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
             Log("character: '%s' is playing already; guest %u plays as '%s'", asked.c_str(), message.from,
                 name.c_str());
         }
-        if (freshProcess || needsCharacter) {
+        if (needsCharacter) {
+            // A fresh host process may have lost its in-memory nonce map while this guest process stayed alive.
+            // Do not replace a live guest's newer in-memory character with the host's last periodic upload.
             const std::vector<uint8_t> stored = ReadFile(GuestFile(name));
             std::vector<uint8_t> payload{static_cast<uint8_t>(stored.empty() ? 0 : 1)};
             payload.insert(payload.end(), stored.begin(), stored.end());
