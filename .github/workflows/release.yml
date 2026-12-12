@@ -67,7 +67,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Could not read CHANGELOG.md from default branch '$env:DEFAULT_BRANCH'."
             }
-            $changelog = $remoteChangelog -join "\n"
+            $changelog = $remoteChangelog -join [Environment]::NewLine
             $m = [regex]::Match($changelog, $heading + '(?s)(.*?)(?=^## |\z)', 'Multiline')
           }
 
