@@ -4,9 +4,9 @@
 
 Open the trade phone with **F3** while both players are in the shared overworld. Select a partner, choose a backpack stack, set the quantity, and send the offer. The other player opens the request with F3. Both players review the two offers and confirm the exact exchange.
 
-The English in-game labels are lowercase: **trade**, **choose a partner**, **choose an offer**, **review both offers**, **ready - waiting**, **partner ready - review**, **check inventory / space**, **send item**, **confirm**, **cancelled**, and **completed**. The inventory button is labelled **send item**.
+The English in-game labels are lowercase: **trade**, **choose a partner**, **choose an offer**, **review both offers**, **ready - waiting**, **waiting for partner**, **partner ready - review**, **partner busy**, **partner disconnected**, **check inventory / space**, **send item**, **confirm**, **cancelled**, and **completed**. The inventory button is labelled **send item**.
 
-A full stack may free its slot for a different item. A partial stack must fit into a compatible existing stack, a known empty slot, or a backpack that the game demonstrably allows to grow. The exchange is rejected if the source slot, item, quantity, attributes, or receiving capacity changed after the offer was made. Item attributes are preserved.
+A full stack may free its slot for a different item. A partial stack must fit into a compatible existing stack, a known empty slot, or a backpack that the game demonstrably allows to grow. The exchange is rejected if the source slot, item, quantity, attributes, or receiving capacity changed after the offer was made. Item attributes are preserved. The prepare barrier is non-blocking: the host waits at most seven seconds for checkpoints, guests use a twenty-second recovery deadline, and an aborted prepare imposes a five-second host-side retry cooldown.
 
 Coins are shared by the session and are not part of this exchange. Vaults and equipment are not changed by the backpack trade. A transaction is limited to one pair at a time and expires after 90 seconds.
 
@@ -29,7 +29,7 @@ The host journal is installed before normal character loading. A valid interrupt
 
 The host keeps durable per-peer commit fences and decision records until the guest confirms that its committed character was installed. A reconnecting guest receives the host's stored character first, then the pending transaction marker, and can acknowledge the already-committed character even after restarting the game. A pre-commit character upload cannot overwrite the committed image.
 
-Trade checkpoint work uses a marked save slot in the 90–98 range. Only a directory carrying the co-op scratch marker and held under the exclusive lock is reclaimed. Files in ordinary save slots are never cleaned up by this allocator.
+Trade checkpoint work uses a marked save slot in the 90–98 range. Orphaned contents are reclaimed the next time the allocator takes that marked slot under its exclusive lock. Files in ordinary save slots and unmarked `saveData` directories are never cleaned up by this allocator.
 
 ## Compatibility and verification
 
