@@ -1,69 +1,57 @@
-# Forager Coop — нативный патч
+# Forager Coop — native patch
 
-`version.dll` для папки Forager: передаёт вызовы системной `version.dll` и через MinHook перехватывает
-функции игры. Что строим — [docs/coop/SPEC.md](../docs/coop/SPEC.md).
+A `version.dll` proxy for the Forager game folder. It forwards calls to the system `version.dll` and uses MinHook to intercept game functions. See the [native implementation specification](../docs/coop/SPEC.md).
 
-## Сборка и установка
+## Build and install
 
-Нужны Visual Studio Build Tools с C++ (toolset x86).
+Visual Studio Build Tools with the C++ workload and the x86 toolset are required.
 
 ```powershell
 powershell -File native\build.ps1            # -> native\build\version.dll
-powershell -File native\build.ps1 -Install   # + копия в папку игры
+powershell -File native\build.ps1 -Install   # also copies the DLL into the game folder
 ```
 
-Удаление — стереть `version.dll` из папки игры. Лог — `coop_native_<pid>.log` там же.
+To uninstall, delete `version.dll` from the game folder. The log file, `coop_native_<pid>.log`, is written there too.
 
-## Как играть
+## Playing
 
-Оба игрока в одной сети (LAN, Hamachi или Radmin), у обоих стоит `version.dll`.
+Both players must be on the same network (LAN, Hamachi, or Radmin), and both must have `version.dll` installed.
 
-1. **Хост:** главное меню → **COOP** → **CREATE** → выбрать сейв или «+» (новый мир). Сервер стартует
-   при входе в мир (TCP 7790) и объявляется в сети (UDP 7791).
-2. **Гость:** главное меню → **COOP** → ввести имя в поле **NAME** → сервер хоста в списке → **JOIN**.
-   Если сервер не виден — ввести IP хоста в поле **IP** → **CONNECT**. Мир хоста загрузится сам
-   (во временный слот, который удаляется после выхода). Персонаж гостя хранится у хоста под этим именем.
+1. **Host:** Main menu → **COOP** → **CREATE** → choose a save or select **+** to create a new world. The server starts when the host enters the world (TCP 7790) and is advertised on the local network (UDP 7791).
+2. **Guest:** Main menu → **COOP** → enter a name in the **NAME** field → select the host from the server list → **JOIN**. If the server is not visible, enter the host's IP address in the **IP** field and select **CONNECT**. The host's world loads automatically into a temporary guest save slot. The guest's character is stored by the host under the guest's name.
+3. **Leaving the session:** The guest selects **Save and exit to menu**, then selects **JOIN** again to reconnect; restarting the game is not required. When the host selects **Save and exit to menu**, the guest returns to the main menu too, and both players can start a new session. If the host disappears because the game crashes or the connection is lost, the guest returns to the menu after the timeout.
+4. **Islands:** The host purchases islands from the **BUY LAND** tab, and each purchased island appears for both players. The host controls the shared time of day and weather. Each player has their own skills; both receive a skill point for each increase in the shared level. Buildings unlocked by either player's skills can be built by both players.
 
-3. **Выйти из игры:** гость — «Save and exit to menu», потом снова **JOIN** (перезапуск не нужен). Хост —
-   «Save and exit to menu»: гость сам вернётся в главное меню; потом оба могут начать заново. Если хост
-   пропал (упал, оборвалась связь), гость через несколько секунд тоже вернётся в меню.
-4. **Острова** покупает хост (вкладка BUY LAND), остров появляется у обоих. Время суток и погода общие, их ведёт хост. Навыки у каждого игрока свои (очко навыка за каждое повышение общего уровня получают оба); постройки, открытые навыками любого из двоих, может строить и другой.
+Windows Firewall may ask for permission for Forager the first time it starts. Allow the connection.
 
-Брандмауэр Windows при первом запуске спросит разрешение для Forager — его нужно дать.
-Что синхронизируется и что нет — [docs/coop/STATUS.md](../docs/coop/STATUS.md).
+See [project status](../docs/coop/STATUS.md) for details on what is and is not synchronized.
 
-Заставки Humble Bundle и HopFrog при запуске пропускаются, если рядом с `Forager.exe` лежит файл
-`coop_skip_intro.txt` (содержимое неважно; удалить файл — заставки вернутся) или задана переменная окружения
-`COOP_SKIP_INTRO`. `build.ps1 -Install` и `tools\gametest\install.ps1` создают этот файл сами.
+The Humble Bundle and HopFrog intro screens are skipped at startup when `coop_skip_intro.txt` exists next to `Forager.exe` (its contents do not matter; delete the file to restore the intro screens) or when the `COOP_SKIP_INTRO` environment variable is set. `build.ps1 -Install` and `tools\gametest\install.ps1` create this file automatically.
 
-Для отладки остались параметры запуска: `-coop host 7790` и `-coop join <IP> 7790`.
+The following launch arguments are available for debugging: `-coop host 7790` and `-coop join <IP> 7790`.
 
-DLL ставит хуки, только если `Forager.exe` — поддерживаемый билд (PE timestamp `0x60148428`); на другом билде
-она просто передаёт вызовы и пишет об этом в лог.
+The DLL installs hooks only when `Forager.exe` is the supported build (PE timestamp `0x60148428`). On other builds, it only forwards calls and logs that the build is unsupported.
 
-## Состав
+## Components
 
-- `src/dllmain.cpp` — прокси `version.dll`, запуск
-- `src/yyc.h`, `src/yyc.cpp` — рантайм GameMaker: RValue, адреса, вызов встроенных функций, переменные
-- `src/menu.cpp` — кнопка COOP в главном меню и экран коопа (список серверов, CREATE, подключение по IP)
-- `src/gui.cpp` — рисование и ввод поверх функций GML
-- `src/lan.cpp` — поиск серверов: UDP-объявления на широковещательные адреса всех адаптеров
-- `src/session.cpp` — сессия: хост/гость, состояние игроков (и инструмент в руках), возрождение вместо game over,
-  меню без паузы, конец сессии (выход в меню, пропавший хост)
-- `src/puppet.cpp` — напарник как `objPlayer` с отключённой логикой
-- `src/world.cpp` — передача мира хоста гостю, временный слот 99 гостя
-- `src/sync.cpp` — объекты мира: появление/уничтожение, удары и опыт гостя, добыча сразу в инвентарь,
-  постройки гостя, полоски здоровья
-- `src/mobs.cpp` — враги: поток позиций с хоста, мир вокруг гостя у хоста не деактивируется
-- `src/character.cpp` — персонаж гостя: хранится у хоста по имени (`saveData<N>/coop_guests/`)
-- `src/storage.cpp` — общие сундуки и блокировка открытого сундука
-- `src/land.cpp` — покупка острова (только хост) с общим зерном генерации
-- `src/clock.cpp` — время суток и погода с хоста
-- `src/unlocks.cpp` — постройки, открытые у хоста, открываются и у гостя
-- `src/net.cpp` — TCP: поток приёма, кадры `[u32 размер][u8 тип][данные]` до 8 МБ
-- `src/intro.cpp` — пропуск заставок при запуске (опция `coop_skip_intro.txt`)
-- `src/crash.cpp` — запись GML-стека в лог при падении
-- `src/trace.cpp` — трассировщик для разработки: перехватывает функции из `coop_trace.txt`
-  (рядом с `Forager.exe`, строки `имя<TAB>VA` как в `decompiled/code/index.tsv`) и пишет в лог цепочки GML-вызовов
-- `src/log.cpp` — лог
-- `third_party/minhook` — MinHook v1.3.4 (BSD-2)
+- `src/dllmain.cpp` — `version.dll` proxy and startup.
+- `src/yyc.h`, `src/yyc.cpp` — GameMaker runtime helpers: RValue, addresses, built-in function calls, and variables.
+- `src/menu.cpp` — COOP button in the main menu and co-op screen (server list, CREATE, and IP connection).
+- `src/gui.cpp` — drawing and input layered over GML functions.
+- `src/lan.cpp` — server discovery: UDP announcements to the broadcast addresses of all adapters.
+- `src/session.cpp` — session host/guest roles, player state (including held items), respawning instead of game over, an unpaused menu, and session shutdown (return to menu or missing host).
+- `src/puppet.cpp` — the other player represented as an `objPlayer` with its normal logic disabled.
+- `src/world.cpp` — sends the host's world to the guest; the guest uses temporary save slot 99.
+- `src/sync.cpp` — world objects: creation and destruction, guest hits and XP, resources collected directly into inventory, guest building placement, and health bars.
+- `src/mobs.cpp` — enemies: position updates from the host; the host does not deactivate the world around the guest.
+- `src/character.cpp` — guest character persistence by name on the host (`saveData<N>/coop_guests/`).
+- `src/storage.cpp` — shared chests and locking while a chest is open.
+- `src/land.cpp` — island purchases (host only) with a shared generation seed.
+- `src/clock.cpp` — time of day and weather controlled by the host.
+- `src/unlocks.cpp` — buildings unlocked by the host are unlocked for the guest too.
+- `src/net.cpp` — TCP networking: receive thread and frames formatted as `[u32 size][u8 type][data]`, up to 8 MiB.
+- `src/intro.cpp` — skips startup intro screens when `coop_skip_intro.txt` is present.
+- `src/crash.cpp` — writes the GML stack to the log after a crash.
+- `src/trace.cpp` — development tracer: intercepts functions listed in `coop_trace.txt` (next to `Forager.exe`; one `name<TAB>VA` entry per line, as in `decompiled/code/index.tsv`) and logs GML call chains.
+- `src/log.cpp` — logging.
+- `third_party/minhook` — MinHook v1.3.4 (BSD-2).
