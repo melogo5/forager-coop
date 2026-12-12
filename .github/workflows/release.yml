@@ -1,13 +1,17 @@
 # Builds native\build\version.dll and the Steam Workshop package zip (mods\ForagerCoop\build.ps1; uploaded to Steam
-# by hand). A pushed tag v* publishes both as a GitHub release (a tag with a '-', like v0.2.0-beta1, becomes a
-# pre-release) with the tag's section of CHANGELOG.md as its text; a manual run only builds and keeps both as workflow
-# artifacts.
+# by hand). A pushed v* tag publishes both as a GitHub release. A manual run can select an existing v* tag and
+# build/publish that exact tagged source, creating the release or refreshing its assets if it already exists.
 name: release
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing version tag to build and publish, for example v0.3.0"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -15,20 +19,37 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: \${{ inputs.release_tag || github.ref_name }}
     steps:
+      - name: Validate release tag input
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$env:RELEASE_TAG'. Expected a version tag such as v0.3.0."
+          }
+
       - uses: actions/checkout@v4
         with:
+          ref: \${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           submodules: recursive
           fetch-depth: 0   # the previous tag, for the "Full changelog" link
 
-      # The release text is written by hand in CHANGELOG.md (## <tag>). Checked first, so a tag without it fails in
-      # seconds instead of after the build.
-      - name: Release notes from CHANGELOG.md
-        if: startsWith(github.ref, 'refs/tags/v')
+      # The manual input must resolve to an existing tag, and the checkout must be that tag.
+      - name: Verify selected tag and read release notes
         shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: \${{ env.RELEASE_TAG }}
         run: |
+          $tagCommit = git rev-parse --verify "refs/tags/$env:TAG^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tag '$env:TAG' does not exist in this repository."
+          }
+          $headCommit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $headCommit -ne $tagCommit) {
+            throw "The checkout is not the selected tag '$env:TAG'. Refusing to publish the wrong source."
+          }
+
           $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
           $heading = '(?m)^## ' + [regex]::Escape($env:TAG) + '[ \t]*\r?\n'
           $m = [regex]::Match($changelog, $heading + '(?s)(.*?)(?=^## |\z)', 'Multiline')
@@ -39,21 +60,23 @@ jobs:
 
       - name: Build version.dll
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\build.ps1 -Version ${{ github.ref_name }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\build.ps1 -Version "$env:RELEASE_TAG"
 
       - name: Build Workshop package
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File mods\ForagerCoop\build.ps1 -Version ${{ github.ref_name }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File mods\ForagerCoop\build.ps1 -Version "$env:RELEASE_TAG"
 
       - uses: actions/upload-artifact@v4
         with:
           name: version.dll
           path: native/build/version.dll
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
           name: workshop
           path: mods/ForagerCoop/build/ForagerCoop-Workshop-*.zip
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
@@ -61,18 +84,19 @@ jobs:
           path: mods/ForagerCoop/build/ForagerCoopChat.zip
           if-no-files-found: error
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish or refresh GitHub release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: \${{ github.token }}
+          TAG: \${{ env.RELEASE_TAG }}
         run: |
           $changes = Get-Content "$env:RUNNER_TEMP/changes.md" -Raw -Encoding utf8
           $prev = git describe --tags --abbrev=0 "$env:TAG^" 2>$null
+          if ($LASTEXITCODE -ne 0) { $prev = $null }
           $compare = if ($prev) {
-            "**Full changelog**: https://github.com/${{ github.repository }}/compare/$prev...$env:TAG"
+            "**Full changelog**: https://github.com/\${{ github.repository }}/compare/$prev...$env:TAG"
           } else { '' }
+
           $install = @'
           ## Installation
           Every player needs the co-op. Only the Steam version 4.1.9 (build 2021-01-29) is supported.
@@ -82,22 +106,49 @@ jobs:
           2. In the game: **MODDING** → enable **ForagerCoop** → **COMPILE**.
           3. Wait for the notice *Ready! Close and reopen Forager from Steam* at the top of the screen.
           4. Close the game and start it again from Steam. The main menu gets a **COOP** item.
-          5. Download `ForagerCoopChat.zip`, extract it into `%LOCALAPPDATA%\\Forager\\mods\\`, then enable **ForagerCoopChat** in MODDING and select **COMPILE**.
+          5. Download ForagerCoopChat.zip, extract it into %LOCALAPPDATA%\Forager\mods\, then enable **ForagerCoopChat** in MODDING and select **COMPILE**.
 
           After a mod update the notice appears again: restart the game once more.
           To turn the co-op off, unsubscribe from the mod.
 
           ### Option 2: version.dll by hand
-          1. Download `version.dll` below and put it in the game folder, next to `Forager.exe`
+          1. Download version.dll below and put it in the game folder, next to Forager.exe
              (Steam → Forager → Manage → Browse local files).
           2. The main menu gets a **COOP** item. Details are in the README.
 
-          To uninstall, delete `version.dll` from the game folder.
+          To uninstall, delete version.dll from the game folder.
 
-          `ForagerCoop-Workshop-*.zip` is the Steam Workshop package of the same build; players do not need it.
+          ForagerCoop-Workshop-*.zip is the Steam Workshop package of the same build; players do not need it.
           '@
-          $notes = "## What's new`n`n$changes`n`n$install`n`n$compare"
+          $notes = @"
+          ## What's new
+
+          $changes
+
+          $install
+
+          $compare
+          "@
           $notes | Set-Content "$env:RUNNER_TEMP/notes.md" -Encoding utf8
-          $flags = @('--notes-file', "$env:RUNNER_TEMP/notes.md", '--title', $env:TAG)
-          if ($env:TAG.Contains('-')) { $flags += '--prerelease' }
-          gh release create $env:TAG native/build/version.dll "mods/ForagerCoop/build/ForagerCoop-Workshop-$env:TAG.zip" mods/ForagerCoop/build/ForagerCoopChat.zip @flags
+
+          $assets = @(
+            'native/build/version.dll',
+            "mods/ForagerCoop/build/ForagerCoop-Workshop-$env:TAG.zip",
+            'mods/ForagerCoop/build/ForagerCoopChat.zip'
+          )
+
+          gh release view "$env:TAG" --json tagName | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          if ($releaseExists) {
+            gh release upload "$env:TAG" @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload refreshed assets for release '$env:TAG'." }
+
+            gh release edit "$env:TAG" --title "$env:TAG" --notes-file "$env:RUNNER_TEMP/notes.md"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update notes for release '$env:TAG'." }
+          } else {
+            $flags = @('--notes-file', "$env:RUNNER_TEMP/notes.md", '--title', $env:TAG)
+            if ($env:TAG.Contains('-')) { $flags += '--prerelease' }
+
+            gh release create "$env:TAG" @assets @flags
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create release '$env:TAG'." }
+          }
