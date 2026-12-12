@@ -20,7 +20,7 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      RELEASE_TAG: \${{ inputs.release_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - name: Validate release tag input
         shell: pwsh
@@ -31,7 +31,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: \${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           submodules: recursive
           fetch-depth: 0   # the previous tag, for the "Full changelog" link
 
@@ -39,7 +39,7 @@ jobs:
       - name: Verify selected tag and read release notes
         shell: pwsh
         env:
-          TAG: \${{ env.RELEASE_TAG }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           $tagCommit = git rev-parse --verify "refs/tags/$env:TAG^{commit}" 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -87,14 +87,14 @@ jobs:
       - name: Publish or refresh GitHub release
         shell: pwsh
         env:
-          GH_TOKEN: \${{ github.token }}
-          TAG: \${{ env.RELEASE_TAG }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           $changes = Get-Content "$env:RUNNER_TEMP/changes.md" -Raw -Encoding utf8
           $prev = git describe --tags --abbrev=0 "$env:TAG^" 2>$null
           if ($LASTEXITCODE -ne 0) { $prev = $null }
           $compare = if ($prev) {
-            "**Full changelog**: https://github.com/\${{ github.repository }}/compare/$prev...$env:TAG"
+            "**Full changelog**: https://github.com/${{ github.repository }}/compare/$prev...$env:TAG"
           } else { '' }
 
           $install = @'
