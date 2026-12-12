@@ -6,6 +6,10 @@ GitHub release, and the same text goes into the Steam Workshop changenote (see `
 Write it for players: what they can do now and what works that did not, not which commits or PRs did it.
 One line per change; group related fixes into one line.
 
+## v0.2.1-testing
+
+check : https://github.com/melogo5/forager-coop/pull/11
+
 ## v0.2.1
 
 - Reconnects restore the guest character, current shared room and pending trade result after a crash or dropped link.
