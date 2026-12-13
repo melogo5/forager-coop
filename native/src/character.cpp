@@ -71,7 +71,16 @@ unsigned g_settle = 0;
 // Host state: a guest's assigned name remains reserved while it is active or in the reconnect hold.
 // The character file itself outlives the reservation, so the same guest can reclaim its name after the hold.
 std::map<net::PeerId, std::string> g_guestNames;
-std::map<net::PeerId, uint64_t> g_guestNonces;
+std::map<net::PeerId, uint64_t> g_guestNonces;  // current peer -> process nonce
+std::map<uint64_t, std::string> g_guestNamesByNonce;  // process nonce -> stable guest identity
+
+void ForgetNonceIfUnused(uint64_t nonce) {
+    for (const auto& [peer, known] : g_guestNonces) {
+        (void)peer;
+        if (known == nonce) return;
+    }
+    g_guestNamesByNonce.erase(nonce);
+}
 
 // Guest process identity: stable across transport reconnects, different after a process restart.
 const uint64_t g_processNonce = [] {
@@ -280,10 +289,15 @@ std::string HostGuestName(net::PeerId peer) {
 }
 
 void HostPeerLeft(net::PeerId peer) {
-    // Called after this tick's message inbox and chest departure handling have been drained. Release the name
-    // and process nonce; the saved character file remains, so a later join can reclaim that same name.
+    // Called after this tick's message inbox and chest departure handling have been drained. Keep the nonce-keyed
+    // identity while another peer id is still associated with the same guest process; a reconnect can be assigned
+    // a different PeerId if the old transport link has not yet been removed.
     g_guestNames.erase(peer);
-    g_guestNonces.erase(peer);
+    const auto found = g_guestNonces.find(peer);
+    if (found == g_guestNonces.end()) return;
+    const uint64_t nonce = found->second;
+    g_guestNonces.erase(found);
+    ForgetNonceIfUnused(nonce);
 }
 
 std::wstring GuestDataFile(const std::string& name, const char* extension) {
@@ -496,8 +510,8 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
     }
     if (message.type == kGuestHello) {
         constexpr size_t kGreetingHeader = sizeof(uint64_t) + sizeof(uint8_t);
-        if (message.payload.size() <= kGreetingHeader) {
-            Log("character: guest %u sent an invalid greeting", message.from);
+        if (message.payload.size() < kGreetingHeader) {
+            Log("character: guest %u sent a truncated greeting", message.from);
             return true;
         }
         uint64_t nonce = 0;
@@ -506,17 +520,20 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
         const bool needsCharacter = message.payload[sizeof(nonce)] != 0;
         const std::string asked =
             SafeName(std::string(message.payload.begin() + kGreetingHeader, message.payload.end()));
-        const auto previous = g_guestNonces.find(message.from);
-        const bool freshProcess = previous == g_guestNonces.end() || previous->second != nonce;
-        std::string name;
-        if (freshProcess) {
-            name = FreeName(asked, message.from);
-            g_guestNames[message.from] = name;
-            g_guestNonces[message.from] = nonce;
-        } else {
-            const auto existing = g_guestNames.find(message.from);
-            name = existing == g_guestNames.end() ? FreeName(asked, message.from) : existing->second;
+        // A process nonce is the identity. PeerId is only a transport slot and can change when an old Steam
+        // connection still occupies the remembered id while the same process reconnects.
+        const auto peerIdentity = g_guestNonces.find(message.from);
+        if (peerIdentity != g_guestNonces.end() && peerIdentity->second != nonce) {
+            const uint64_t oldNonce = peerIdentity->second;
+            g_guestNonces.erase(peerIdentity);
+            ForgetNonceIfUnused(oldNonce);
         }
+        const auto previous = g_guestNamesByNonce.find(nonce);
+        const bool freshProcess = previous == g_guestNamesByNonce.end();
+        const std::string name = freshProcess ? FreeName(asked, message.from) : previous->second;
+        if (freshProcess) g_guestNamesByNonce[nonce] = name;
+        g_guestNames[message.from] = name;
+        g_guestNonces[message.from] = nonce;
         if (name != asked) {
             Log("character: '%s' is playing already; guest %u plays as '%s'", asked.c_str(), message.from,
                 name.c_str());
@@ -571,6 +588,7 @@ void Reset() {
     g_settle = 0;
     g_guestNames.clear();
     g_guestNonces.clear();
+    g_guestNamesByNonce.clear();
 }
 
 }  // namespace coop::character
