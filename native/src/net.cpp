@@ -161,8 +161,7 @@ bool Enqueue(Connection& connection, const FramePtr& frame) {
     {
         std::lock_guard<std::mutex> guard(connection.queueLock);
         if (connection.closing) return false;
-        const bool ping = frame->size() == kHeaderSize + 1 && (*frame)[kHeaderSize] == kNetPing;
-        if (connection.queued + frame->size() > kMaxQueued && !ping) {
+        if (connection.queued + frame->size() > kMaxQueued) {
             Log("net: peer %u does not take what we send (%zu bytes waiting) - dropping it", connection.id,
                 connection.queued);
             connection.closing = connection.abandon = true;
@@ -582,19 +581,36 @@ ConnectionPtr NewSteamGuest(uint64_t steamId, unsigned generation) {
     // A guest that lost its link a moment ago comes back as itself: the same peer id, so its puppet, stations and
     // chest keys are still its own (session.cpp holds them while the link is away).
     PeerId wanted = kHostPeer;
+    DWORD rememberedAt = 0;
+    bool hasRemembered = false;
     {
         std::lock_guard<std::mutex> guard(g_lock);
         const auto remembered = g_steamPeerIds.find(steamId);
         if (remembered != g_steamPeerIds.end()) {
-            if (GetTickCount() - remembered->second.at < kPeerIdMemoryMs) wanted = remembered->second.id;
-            g_steamPeerIds.erase(remembered);
+            if (GetTickCount() - remembered->second.at < kPeerIdMemoryMs) {
+                wanted = remembered->second.id;
+                rememberedAt = remembered->second.at;
+                hasRemembered = true;
+            } else {
+                g_steamPeerIds.erase(remembered);
+            }
         }
     }
     ConnectionPtr connection = AddGuest(INVALID_SOCKET, steamId, generation, g_steamGeneration, wanted);
     if (connection == nullptr) {
+        // Do not consume a remembered identity when capacity is temporarily full. A later retry can still reclaim
+        // the same logical guest instead of entering as a new player.
         Log("net: rejecting Steam account %llu, the session is full", static_cast<unsigned long long>(steamId));
         steam::CloseP2P(steamId);
         return nullptr;
+    }
+    if (hasRemembered) {
+        std::lock_guard<std::mutex> guard(g_lock);
+        const auto remembered = g_steamPeerIds.find(steamId);
+        if (remembered != g_steamPeerIds.end() && remembered->second.id == wanted &&
+            remembered->second.at == rememberedAt) {
+            g_steamPeerIds.erase(remembered);
+        }
     }
     Log("net: guest %u connected through Steam (%llu)%s", connection->id, static_cast<unsigned long long>(steamId),
         wanted != kHostPeer ? " - back after a dropout" : "");
