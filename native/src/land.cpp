@@ -1,5 +1,7 @@
 #include "land.h"
 
+#include "spawn_search.h"
+
 #include <windows.h>
 
 #include <cmath>
@@ -337,9 +339,8 @@ bool IsWater(yyc::CInstance* self, double x, double y) {
 
 bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
     constexpr double kGrid = 16;  // rmGame's tile grid (kMapStep in this file)
-    // Up to 256 px away (16 rings): a Void start can be in the sea a whole shoreline deep, and the next blocks are
-    // as good a spawn as the nearest one. Beyond that there is nothing to stand on but solid ground to break.
     constexpr int kMaxRing = 16;
+    const double originalX = *x, originalY = *y;
     const auto free = [self](double px, double py) {
         if (IsWater(self, px, py)) return false;
         yyc::RValue values[2] = {yyc::Real(px), yyc::Real(py)};
@@ -349,31 +350,22 @@ bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
         yyc::Free(&result);
         return ok;
     };
-    const double originalX = *x, originalY = *y;
-    if (free(originalX, originalY)) return true;
-    const auto snap = [kGrid](double value) {
-        return kGrid / 2 + kGrid * std::floor((value - kGrid / 2) / kGrid + 0.5);
-    };
-    const double centreX = snap(originalX), centreY = snap(originalY);
-    for (int ring = 1; ring <= kMaxRing; ++ring) {
-        for (int dy = -ring; dy <= ring; ++dy) {
-            for (int dx = -ring; dx <= ring; ++dx) {
-                if ((std::max)(std::abs(dx), std::abs(dy)) != ring) continue;  // the ring's edge only
-                const double px = centreX + dx * kGrid, py = centreY + dy * kGrid;
-                if (!free(px, py)) continue;
-                *x = px;
-                *y = py;
-                Log("land: spawn at (%.0f, %.0f) is blocked - using the nearest free cell (%.0f, %.0f)", originalX,
-                    originalY, px, py);
-                return true;
-            }
-        }
+
+    double safeX = originalX, safeY = originalY;
+    if (!spawn_search::Find(originalX, originalY, kGrid, kMaxRing, free, &safeX, &safeY)) {
+        *x = originalX;
+        *y = originalY;
+        Log("land: no sampled free cell within %d px of the spawn (%.0f, %.0f) - staying there (the ground can be broken)",
+            kMaxRing * static_cast<int>(kGrid), originalX, originalY);
+        return false;
     }
-    *x = originalX;
-    *y = originalY;
-    Log("land: no free cell within %d px of the spawn (%.0f, %.0f) - staying there (the ground can be broken)",
-        kMaxRing * static_cast<int>(kGrid), originalX, originalY);
-    return false;
+    *x = safeX;
+    *y = safeY;
+    if (safeX != originalX || safeY != originalY) {
+        Log("land: spawn at (%.0f, %.0f) is blocked - using a nearby free cell (%.0f, %.0f)", originalX,
+            originalY, safeX, safeY);
+    }
+    return true;
 }
 
 // PlaceLandfill shakes the screen (with (WorldControl) shake = ...) for the player who fills: the other players'
