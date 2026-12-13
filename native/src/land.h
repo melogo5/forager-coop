@@ -30,9 +30,9 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer);
 // Whether the tile at (x, y) is water (the game's own WaterCollision). Used to keep a respawn out of the sea.
 bool IsWater(yyc::CInstance* self, double x, double y);
 
-// A spawn point that is not water or a solid: `*x, *y` unchanged if the point is good, otherwise the nearest free
-// grid cell (16 px, the world's tile grid), and the original point if even that fails. Never leaves the player
-// with nowhere to stand.
+// A spawn point that is not water or a solid: `*x, *y` unchanged if the point is good, otherwise a nearby free
+// grid cell (16 px, the world's tile grid). The inner rings are exhaustive; outer rings are sampled to bound the
+// number of game collision calls in one frame. If no sample is free, the original point is kept.
 bool SafeSpawn(yyc::CInstance* self, double* x, double* y);
 
 }  // namespace coop::land
