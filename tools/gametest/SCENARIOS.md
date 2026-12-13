@@ -23,10 +23,10 @@ These are manual game checks. The normal game window is tested at 1280×720. The
 
 1. Join a guest after the host has already entered a dungeon or Void run. Confirm the guest receives the current character, world snapshot, shared place, and run state.
 2. While the host is in a generated Void level, send repeated late-join requests from one guest. Confirm the host emits no more than one seed/place announcement per peer every five seconds and a legitimate guest retrying on that interval is still brought in.
-2. Disconnect and rejoin the guest within the reconnect hold. Confirm its puppet, name, station/storage state, and chest contribution are retained.
-3. Restart the guest process and rejoin using the same Steam account. Confirm the host repeats the full character/world handshake even when the remembered PeerId is reused.
-4. Disconnect a guest, move the host to another room/place, then reconnect. The guest must receive the host's current place even when its local room value appears unchanged.
-5. Have the host choose Save and exit. Confirm a clean goodbye ends reconnect attempts on the guest.
+3. Disconnect and rejoin the guest within the reconnect hold. Confirm its puppet, name, station/storage state, and chest contribution are retained.
+4. Restart the guest process and rejoin using the same Steam account. Confirm the host repeats the full character/world handshake even when the remembered PeerId is reused.
+5. Disconnect a guest, move the host to another room/place, then reconnect. The guest must receive the host's current place even when its local room value appears unchanged.
+6. Have the host choose Save and exit. Confirm a clean goodbye ends reconnect attempts on the guest.
 
 ## UI and player-specific state
 
