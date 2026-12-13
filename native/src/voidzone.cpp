@@ -15,6 +15,7 @@
 #include "land.h"
 #include "log.h"
 #include "mutant.h"
+#include "peer_step_limit.h"
 #include "sync.h"
 
 namespace coop::voidzone {
@@ -44,6 +45,7 @@ constexpr int kSlotInit = 0x596, kSlotLevelIsComplete = 0x604, kSlotTimerCurrent
 constexpr int kKeyJoin = 'Y', kKeyStay = 'N';
 constexpr unsigned kStateEverySteps = 30;
 constexpr unsigned kJoinAskEverySteps = 300;  // a guest that is not in the Void asks again this often
+constexpr unsigned kJoinAcceptEverySteps = 300;  // host: accept at most one late-join request per peer per 5 s
 constexpr double kLeaderboardDepth = -10000;
 
 #pragma pack(push, 1)
@@ -72,6 +74,7 @@ int g_inVoidLoad = 0;             // inside VoidLoad (its ZoneGoTo(1) is not a w
 bool g_going = false;             // guest: a move the host ordered (let through the hooks)
 bool g_leaderboardUp = false;     // guest: the leaderboard of the current level is shown
 int g_joinAsks = 0;               // guest: how many times we asked to be brought into the host's level
+std::map<net::PeerId, unsigned> g_lastJoinAccepted;  // host: rate limit broadcast-producing late-join requests
 bool g_prompt = false;  // guest: the portal is waiting for "join the host" or "stay in the world"
 int g_promptLevel = 1;  // the level the prompt would start
 StateMsg g_lastSent{-1, 0, -1, 0, 0};  // host
@@ -456,8 +459,10 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
         return true;
     }
     if (message.type == kVoidJoin) {
-        const int control = IsHost() ? VoidControl(localPlayer) : 0;
-        if (IsHost() && InVoid(localPlayer) && !OnTheWay(localPlayer) && control != 0 &&
+        if (!IsHost() || !peer_step_limit::Allow(g_lastJoinAccepted, message.from, g_steps,
+                                                  kJoinAcceptEverySteps)) return true;
+        const int control = VoidControl(localPlayer);
+        if (InVoid(localPlayer) && !OnTheWay(localPlayer) && control != 0 &&
             VarReal(control, kSlotInit) == 0) {
             const int level = Level();
             if (level > 0) {
@@ -543,6 +548,7 @@ void Reset() {
     g_going = false;
     g_leaderboardUp = false;
     g_joinAsks = 0;
+    g_lastJoinAccepted.clear();
     g_prompt = false;
     g_promptLevel = 1;
 }
