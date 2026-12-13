@@ -4,7 +4,7 @@ Last updated: 2026-12-11
 
 ## Current implementation
 
-Forager Co-op is a Windows native DLL mod for the Steam build of Forager 4.1.9. The host is authoritative for the shared world; guests retain their own character data. The current network protocol is **30**.
+Forager Co-op is a Windows native DLL mod for the Steam build of Forager 4.1.9. The host is authoritative for the shared world; guests retain their own character data. The current network protocol is **31**.
 
 The repository includes:
 - Co-op sessions for up to four players.
