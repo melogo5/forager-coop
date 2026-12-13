@@ -345,6 +345,8 @@ yyc::RValue* __cdecl LoadGameHook(yyc::CInstance* self, yyc::CInstance* other, y
                                   yyc::RValue** args) {
     if (!trade::BeforeLoad()) {
         Log("trade: checkpoint recovery failed; withholding load");
+        // The original script never ran, so its out-parameter is not initialized. Return a valid false value.
+        if (result != nullptr) *result = yyc::Real(0);
         return result;
     }
     if (!Mutant("savefix")) {
