@@ -33,6 +33,6 @@ Trade checkpoint work uses a marked save slot in the 90–98 range. Orphaned con
 
 ## Compatibility and verification
 
-All participants must use the same network protocol. The current protocol is **30**.
+All participants must use the same network protocol. The current protocol is **31**.
 
 tools/gametest/trade_test.cpp covers inventory planning, journal commit/install/recovery, invalid paths, corrupt-journal quarantine, and preservation of the original save slot. It is a standalone regression test run by CI. These tests do not launch Forager; trade behavior still needs live two-PC testing, especially disconnects between commit, character installation, and acknowledgement.
