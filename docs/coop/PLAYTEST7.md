@@ -1,17 +1,14 @@
-# Плейтест 7 (2026-10-26, вдвоём через Steam) — разбор
+# Playtest 7 — 2026-10-26, two players over Steam
 
-Хост — ПК пользователя (`coop_native_6648.log`), гость — друг LANDERASAN (`coop_native_6516.log`: сессия до
-t = 3577 с; лога его второй сессии — после перезапуска хоста в 3615 с — нет). Вылетов не было.
+No crashes were reported during this session. The main work concerned the reconstructed museum, shared donations, and character equipment.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 1 | Музей «отключён»: все полки пустые | Музей собирается в комнате мира из дампа `data.win` (INTERIORS.md), а у экземпляров комнаты есть **код создания** (`gml_RoomCC_rmMuseum_0..76_Create`): он выставляет набору `number`, `name` и предметы, витрине — предмет и набор (`owner`). В YYC кода в `data.win` нет, дамп писал `creation -`, и мы его не запускали: у всех наборов `number = 0`, предметов нет | Адреса этих функций — `decompiled/data/room_creation_code.tsv` (по строкам имён, Ghidra); дамп комнат теперь пишет id экземпляра. `gen_interiors.py` раздаёт код наборам и витринам музея по порядку в комнате (n-й такой экземпляр — код n; сверено: `owner` каждой витрины — соседний набор). `interiors.cpp` после создания вызывает код создания, затем переводит `owner` из id комнаты в id нашего экземпляра | `museum.ps1`: наборы пронумерованы 0..7, все 69 витрин показывают существующий набор; на экране — «Trapping», «Cooking», «Alchemy»… |
-| 1б | (найдено по дороге) Пожертвования в музей не передавались | `global.museumBundles` — **ds_grid** (сейв читает его `ds_grid_read`): столбец — набор, строка i — сколько его предмета i внесено, строка 10 — набор собран. `progress.cpp` считал его ds_list: `ds_list_*` по его номеру попадали в какой-то другой список. Старый `museum.ps1` тоже работал со списком и потому проходил | Синхронизация сеткой: размеры и все клетки; получатель берёт большее в каждой клетке (пожертвования только добавляются — одновременные не теряются) | `museum.ps1`: хост и гость вносят в разные наборы в одну секунду — у обоих оба; дальше пересылок нет |
-| 2 | У хоста и у гостя пропадает скрафченное снаряжение — после перезахода или просто в игре | **Не найдено.** Что выяснено: снаряжение, которым владеет игрок, хранится не в глобалах, а на экземпляре игрока — `PlayerFind().gearCurrent[категория]` (`GearEdit(категория, 2, предмет)`: подбор `objItemGet`, загрузка `DeserializeCharacterChunk`). У гостя на скриншоте (уровень 17) были кирка и лопата, на скриншоте в музее (уровень 21, ~3400 с) — ещё и третий инструмент; в его персонаже у хоста к концу дня — базовая кирка, **без лопаты**, зато 6 аксессуаров из 6 сундуков, открытых после перезапуска хоста (это по замыслу: награда сундука с ключом — всем). Значит, пропало где-то между 3420 с и концом второй сессии гостя | Воспроизвести не удалось (слот 5, гость LANDERASAN): подбор снаряжения гостем → выгрузка хосту → перезаход гостя; перезапуск хоста («сохранить и выйти» → CREATE) → вход гостя — снаряжение на месте у обоих. Добавлен след: в сессии каждое изменение снаряжения игрока пишется в лог — `gear: player\|puppet <id> category <c>: <было> -> <стало> (by <скрипт>)` | след проверен: при входе гостя видно, как `objPlayer` даёт базовое, а `DeserializeCharacterChunk` — сохранённое |
+## Findings and changes
 
-Регресс (`regress.ps1 -HostSlot 5`): 9 PASS; `museum.ps1`: 7 PASS.
+- **Museum shelves were empty:** Reconstructed museum objects were created without running the original room creation code that assigns bundle IDs, names, items, and display ownership. The extraction pipeline now records and invokes that creation code. The museum test reported eight correctly numbered bundles and 69 displays with valid bundle ownership.
+- **Museum donations did not synchronize:** The game's museum progress is a ds_grid, not a ds_list. The old code used list operations on the grid handle. Synchronization now transfers the grid dimensions and cells and merges progress by taking the maximum cell value, so concurrent donations are not lost. The museum test passed simultaneous donations into different bundles.
+- **Equipment appeared to disappear:** The logs did not establish a root cause. Gear state is now logged on change to make future diagnosis possible. A reproduction with guest equipment pickup, upload, rejoin, and host restart did not reproduce the loss.
+- **Reconnect while the host leaves:** The guest could lose the last character upload interval if the host left before receiving the upload. This was later addressed by reconnect and save-handshake work; see STATUS.md.
 
-Заметки:
-- Гость при уходе хоста возвращается в меню и последняя выгрузка персонажа не уходит (`character: upload of N bytes
-  failed`): теряется то, что гость получил за последние ≤ 15 с.
-- У гостя на слоте 5 экран засыпан надписями «CAUGHT!» (ловушки?) — не разбиралось.
+## Verification
+
+The general regression suite reported nine passes and the museum test seven passes. The equipment loss itself was not reproduced.

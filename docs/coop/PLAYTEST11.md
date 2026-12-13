@@ -1,19 +1,17 @@
-# Плейтест 11 (2026-11, отчёт игрока, Steam, два ПК) — разбор
+# Playtest 11 — November 2026, two PCs over Steam
 
-Игроки monti (хост, один раз гость) и kevinballs; прошли игру. Сначала отчёт без логов, потом три лога с ПК monti:
-`13208` (monti — гость, 6 мин), `3752` (хост, ~3 ч), `13392` (хост, ~5 ч, кончился падением). Лога kevinballs нет.
+The players reported completing the game. The available logs were from the host's PC only; the second player's logs were not available, so some observations could not be cross-checked.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 1 | Крафт гостя: круг заполняется, предмет не появляется | `uiCrafting Other_13` ставит станку `crafting` и в том же событии закрывает меню, а свой крафт отмечался, только если меню ещё открыто при крафте. Гость принимал свой крафт за пришедший с миром хоста (`came with the host's world` в логе 13208 — 3 раза за 6 мин) — его станок ничего не делал | `stations.cpp`: свой и тот станок, чьё меню было открыто на прошлом шаге | `craftmenu.ps1` (`COOP_DEBUG_CRAFT_MENU` — крафт как из меню) PASS; мутант `craftmenu` FAIL |
-| 2 | Гость ушёл от печи — крафт пропал, хост перезаписывал крафты друга | Ушедший станок засыпает (culling), `instance_find` его не видит — гость слал «станок свободен», хост гасил свою копию и мог начать там свой крафт, а он затирал крафт гостя | `stations.cpp`: свой крафт у станка, который существует (спит), держит станок занятым | `craftmenu.ps1` (гость отходит на 1500 px) PASS; мутант `craftasleep` FAIL |
-| 3 | Void: хост вошёл — гость не перенёсся, у него в мире враги; вошли оба — у гостя таймер стоит, портал дальше всегда открыт | Void — зона `rmGame`, не комната: синхронизация считала обоих «в мире» | `voidzone.cpp`, [VOID.md](VOID.md) | `void.ps1` 16 PASS; мутант `void` FAIL; `dungeon.ps1`, `regress.ps1` PASS |
-| 4 | Большие сундуки с ключом: обоим «нужен ключ другого» | В этих логах 6 сундуков открылись у всех. Если хост не находит свою копию сундука (`chest … is not here`), ключ гостя пропадает молча — гость ждёт вечно | Не исправлено (нужна просьба вернуть ключ) | — |
-| 5 | Падение в конце 13392 (`0xC0000005` вне игры, стек GML пуст) | Перед ним в данже (комната 19) ~230 появлений сундуков 151 за 100 с на одних и тех же местах, оба игрока открывали их | Не разобрано | — |
-| 6 | Цена постройки не падает, когда постройку ломает другой; музей не засчитан, если наборы заполняли оба; список подобранного справа врёт; ворота кристальной пещеры долго ломаются лазером | Не разбиралось (нет логов на эти места) | — | — |
-| 7 | Дроны летают за другим игроком | Исправлено в плейтесте 10 (#11); у игрока, видимо, старая версия | — | — |
+## Findings and changes
 
-Подсказки «keys in the chest», «waiting for the other players' keys», «f2: invite steam friends» были с заглавными
-буквами — шрифт рисует их значками; теперь строчными.
+- **Guest crafting completed visually but produced no item:** The game's crafting event closes the menu in the same event that starts crafting. The old co-op code only recognized the guest's own craft if the menu was still open. The station code now remembers the menu that was open on the previous step. The crafting-menu harness passed; a mutant using the old behavior failed.
+- **Crafting could be overwritten when the guest walked away:** A station could go to sleep outside the guest's view, and instance_find then reported it missing. The host could release the station and start its own craft over the guest's work. A sleeping but existing station now remains reserved. The test passed with the guest moving 1500 pixels away; the old behavior failed.
+- **Void entry and progression diverged:** The Void is a zone inside the normal game room, not a distinct room. The old synchronization treated both participants as still being in the overworld. The Void-specific synchronization was implemented and its 16-case harness passed; the standard dungeon and regression scripts also passed.
+- **Large key chests could leave both players waiting:** In some logs, six chests opened for everyone. When the host could not find its matching chest instance, a guest's key was silently lost. A refund path was identified as necessary; subsequent chest work added exact, retryable refunds and replayable rewards.
+- **Additional reports:** Building costs, museum completion when both players donate, the picked-item list, and laser damage against crystal-cave gates were not investigated due to missing logs.
+- **Droid ownership:** A report that drones followed the wrong player was considered fixed in the previous playtest; the reporting player may have been running an older build.
+- **Crash at the end of a host log:** The crash was an access violation with no useful GML stack. The same period contained a large burst of repeated chest spawns at identical locations; the root cause was not established.
 
-Протокол 21 (`session.cpp`): места Void, `kVoidSeed` 112, `kVoidState` 113 (108 и 109 заняты командами и табличками, протокол 20).
+## Verification
+
+The crafting and sleeping-station harnesses passed and their old-behavior mutants failed. The Void harness reported 16 passing cases. The host-side crash and several secondary gameplay reports remained unresolved in the available evidence.

@@ -1,32 +1,14 @@
-# Плейтест 5 (2026-10-23, вдвоём через Steam) — разбор
+# Playtest 5 — 2026-10-23, two players over Steam
 
-Хост — ПК пользователя (`coop_native_21892.log`, мир — тестовый слот 5, копия мира плейтеста 4), гость — друг
-(`coop_native_16296.log`, `coop_native_17704.log`). Впервые с текстом GML-ошибок в логах.
+This session continued work on the culling crash, vault synchronization, and group treasure chests.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 5 | Хост упал, мир не грузится | вылет — `ProcessCulls`: «Unable to find any instance '118948'» (враг, которого видел гость). Игра вычёркивает умирающий экземпляр из списков сна только по его `stashList` — последней клетке; числившийся ещё в одной (разбужен не `ProcessCulls`, ушёл, снова заснул) оставался там мёртвым. Сейв: в зоне список `Entities` насчитал 11 существ, записано 8 — `ChunkRead` «trying to index variable that is not an array» | каждое `instance_destroy` вычёркивает id из всех клеток и из `deactivatedInstances` (мутант `forget`); `cinder_fix.py` чинит и короткий список; слот 5 починен (оригинал — `coop_broken_20261023_saveData5`) | починенный мир грузится, миры хоста и гостя совпадают (138 = 138); `sleeplists.ps1`, регресс 9 PASS |
-| 4 | Вылеты у гостя | тот же `ProcessCulls` с мёртвым id (104234); этот id за 20 с до того вписала в список спящих наша защита сохранения | то же | — |
-| 2 | Хранилище: у гостя 9 ячеек, у хоста 6; хост открывал хранилище, открытое гостем — дюп и пропажа предметов | ячейки считались по навыку своего игрока (исправление бага 5 плейтеста 4); блокировку снимало содержимое, которое открывший отправлял каждую секунду, пока хранилище открыто | 9 ячеек у всех, если навык есть хоть у одного (хост рассылает максимум, сообщение 43); открытое у себя хранилище отправляется только при закрытии (мутанты `storagelock`, `vaultslots`) | `vaults.ps1`: 4 PASS; оба мутанта падают |
-| 1 | Хост получал урон, когда слизень прыгал на гостя | приземлившийся слизень проходит по союзникам (`with (parAlly)`) и зовёт `DmgPlayer` от лица задетого — марионетки; `DmgPlayer` бьёт `PlayerFind()` = хоста | урон, где марионетка — `self`, гасится (раньше — только `other`); гость считает свой урон сам (его копии слизней прыгают у него) | не проверено в игре |
-| 3 | Сундук с ключом пропал у гостя после перезахода, потому что хост открыл его в это время | правило «у каждого свой сундук» не переживает перезахода: открытого хостом сундука нет в мире, который получает гость | по предложению пользователя: сундук с ключом берёт ключ у каждого игрока («Keys in the chest: 1/2»), потом открывается у всех с одной наградой; сундук без ключа, открытый кем-то, открывается у всех | `chests.ps1`: 7 PASS (награда одна, ключи списаны) на одной из версий; мутант `chests` падает. Последняя версия (награда по id) целиком не прогнана — мешала порча слота 5 |
-| 6 | Логика навыков | пользователь опишет позже | в TODO ([QUESTIONS.md](QUESTIONS.md)) | — |
+## Findings and changes
 
-## Порча сейва: что выяснено (2026-10-23)
+- **Stale sleeping-object IDs:** Destroyed objects could remain in one or more culling-cell lists or in the deactivated-instance list. A later ProcessCulls call attempted to find a dead instance and crashed. Destruction now removes the ID from all relevant sleep lists. The test save was repaired and the host/guest object census matched (138 objects on each side).
+- **Vault state:** Guest and host could disagree on vault capacity and contents. Capacity is now shared consistently when any participant has the relevant capacity skill. An open vault sends its contents on close rather than repeatedly broadcasting an intermediate state that could overwrite another player's changes. The vault regression script reported four passing cases.
+- **Group key chests:** The design changed so a key chest requires a contribution from every logical participant and opens for the group with the same reward. A guest should not lose a chest merely because the host opened it during the guest's absence. The chest test script reported seven passing cases on an intermediate implementation; the final reward-by-ID version was not fully rerun at the time.
+- **Save-data corruption:** Empty Herbs entries and truncated Entities lists were traced to instances that were asleep but absent from all sleep lists while the game serialized the zone. Deferring the save by one frame did not solve it. A save repair hook was added before world loading. It preserves a .broken copy and removes invalid records, but may discard objects the original save had already failed to serialize. The underlying serialization/culling cause was not considered fully eliminated in this report.
 
-- Пустые записи (`Herbs`) и короткий список (`Entities`) — экземпляры, которые `SaveGame` пропускает: в момент
-  сохранения они спят и ни в одном списке сна не числятся (порт: `sleepcheck`). В коопе такие есть почти всегда:
-  хост будит и усыпляет объекты вокруг каждого гостя каждый кадр (существа на краях кадров — постоянно).
-- Отложить сохранение до следующего кадра **не помогает**: и там находится другой такой экземпляр (пробовал, убрал).
-- Порча воспроизводится и без нашего кода открытия сундука (мутант `chests`: сохранение из самого сундука игры).
-- Чинится `tools/gametest/cinder_fix.py`. Следующий шаг (предложен пользователю): чинить зону внутри DLL перед
-  загрузкой мира — мир грузится всегда, потеря — только пропущенные экземпляры.
+## Verification
 
-## Костыль от испорченных сейвов (2026-10-24, по просьбе пользователя; «это не решение, а костыль»)
-
-`native/src/savefix.cpp`: перед загрузкой мира (`LoadGame`) файлы зон слота проверяются и чинятся как
-`cinder_fix.py` — пустые записи убираются, короткий список заканчивается там, где начинаются следующие поля.
-Сжатие — буферами игры (`buffer_decompress`/`buffer_compress`; байты кладутся через `buffer_copy`, иначе буфер для
-игры пуст). Испорченный файл остаётся рядом (`.broken`). Пропущенное сохранением теряется (обычно существо или
-растение). `savefix.ps1`: мир плейтеста 5 грузится, гость входит (4 PASS); мутант `savefix` — не грузится.
-**Первопричина не устранена** — см. QUESTIONS.md.
+The repaired test slot loaded, the host and guest world counts matched, and the sleep-list regression plus nine general regression cases passed. One debug chest mutant failed as expected. Real gameplay verification remained necessary.

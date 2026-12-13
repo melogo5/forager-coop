@@ -1,45 +1,22 @@
-# Плейтест 8 (2026-10-27, вдвоём через Steam) — разбор
+# Playtest 8 — 2026-10-27, two players over Steam
 
-Хост — ПК пользователя (`coop_native_9688.log`, ~3 ч 15 мин), гость — LANDERASAN (`coop_native_21364.log` — первая
-сессия, `coop_native_7460.log` — вторая). Критичные по словам пользователя: 17, 13, 14, 15, 18.
+This longer session covered dungeon mechanics, gear preservation, guest summons, combat, bombs, buffs, and Void synchronization.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 17 | У обоих пропадали кирки (слизневая, золотая), у хоста — кошелёк и рюкзак: сброс на базовые | След `gear:` из плейтеста 7: каждый сброс — `objPlayer_Create_0` в момент, когда дерево навыков открывается в мире. Дерево создаёт своего аватара `objPlayer`, а его `Create_0` выдаёт стартовые кирку (кат. 0), кошелёк (11) и рюкзак (12) через `PlayerFind()` = **первому** игроку, то есть настоящему. Остальная экипировка не стартовая — потому и не пропадала | `character.cpp`: `GearEdit` из `objPlayer_Create_0` не трогает чужого игрока (марионетки — свой путь, не затронут) | `skilltree.ps1 -Slot 5`: при открытии дерева три сброса пропущены (`gear: a new objPlayer would have reset…`), марионетки получают стартовое как раньше. Потерянное в плейтесте не вернуть |
-| 13 | Гость призывает босса — только имя сверху, сигил тратится | `UseSigil` создаёт босса у гостя локально, а гость удаляет врагов, которых нет у хоста | Существо, созданное `UseSigil`/`UseScroll` у гостя (враги, боссы, животные), уходит хосту (`kGuestSummon`), хост создаёт его от имени гостя и раздаёт как обычного врага | debug-порт: гость `script 6d6820 237` → `objSlimeKing` у обоих |
-| 11 | Свиток мага у гостя: всё вокруг удалилось, животных нет | То же, что 13 | То же | отдельно не проверено (тот же путь, что 13) |
-| 15 | Амулеты не работают для гостя | Дроп от того, что сломал гость, делает хост, спрашивая снаряжение у `PlayerFind()` — марионетки гостя (`AmuletCalculate` → `GearGet(7, 2)` → `gearCurrent`). У марионетки было только стартовое | Гость шлёт своё `gearCurrent` (при изменении и раз в 10 с), хост кладёт его на марионетку | `guestloot.ps1`: амулет гостя (131) — на его марионетке у хоста |
-| 14 | Маяки не работают для гостя | **Не воспроизвелось.** Маяки считаются в `Destroy` ресурса по `global.trueInstanceCache` (спящие тоже) — у хоста, кто бы ни ломал. По дороге: `DropItem` может слить дроп в лежащий рядом (`stack`), а гостю уходил только предмет | Спавн дропа теперь несёт `stack` | `guestloot.ps1`: два маяка рядом — дропов гостю с дерева 3 → 7–8. Нужны подробности: где стояли маяки, что добывал гость |
-| — | Краш гостя: `objDroid Draw_0` строка 25, `REAL argument is undefined` | `floatY`/`xscale` дроида задаются только в его End Step; дроид, появившийся между End Step и Draw (марионетка пересоздана, спавн от хоста), рисуется раньше | Дроид не рисуется до своего первого End Step | только сборка |
-| — | `0xC0000005` в конце обоих логов гостя | Выход из игры (гость вышел сам), адрес вне `Forager.exe` | Строка краша теперь называет модуль и смещение | — |
-| 18 | Пора включать данжи | `room_goto` в комнаты 14–21 в коопе отклоняется (STATUS.md) | Ждёт решения, как они должны работать | — |
-| 1 | Немного разные острова у хоста и гостя (если остров куплен при госте; перезаход лечил) | Тот же `SpawnLand` с тем же зерном даёт разный остров: объекты, которые он создаёт, в своём `Create` тоже берут случайные числа, и не одинаково | Через 2 с после покупки хост шлёт карту суши всего мира (7056 клеток), гость правит расхождения засыпкой/снятием суши | `buyland.ps1` теперь сравнивает всю карту: было 17 различий, стало 0 (гость поправил 8 клеток) |
-| 2 | Музей: гость выбрал категорию — перестал двигаться, окно ресурсов не открылось | Гость сохраняется каждые 15 с; внутри интерьера на время сохранения интерьер разбирается и собирается с новыми id. Меню набора (`objSocketMenu`) теряло `owner`, ничего не рисовало и держало игрока | После пересборки `owner` открытых меню переводится на новые id | гость в музее открыл набор, прошло сохранение — меню на экране |
-| 3 | У гостя не видно странствующих торговцев | `objTrader` — `parNPC`, NPC не синхронизировались | `objTrader` синхронизируется как объект мира | торговец, созданный у хоста, появился у гостя |
-| 4 | Большие скелеты (из горы костей) у гостя «иногда» | Скелет появляется из прозрачности: `Create` ставит `image_alpha = 0`, его шаг поднимает; у реплики гостя оставалось 0. И `bigSkeleton` не доходил | Поток мобов несёт `image_alpha`, спавн скелета — `bigSkeleton` | одна куча костей у хоста → большой скелет с мечом виден у гостя |
-| 5 | Гость не видит бомбу другого игрока, взрыв и его звук | `objBomb`/`objExplosion` не синхронизировались | Бомба уходит остальным как муляж (сама не взрывается); когда взрывается настоящая — у остальных вспышка без урона и `sndBombExplode`. Разрушения — как раньше, от владельца | в обе стороны (`UseBomb 85`); вспышка доигрывает и исчезает |
-| 6–9 | Void: респаун за пределами; таймер и число врагов у гостя стоят; суша разная; после возвращения у гостя смесь Void и построек мира | Отдельный пласт работы (STATUS.md) | — | — |
-| 10 | Шрайны для гостя | `HasBuff` читает `PlayerFind().buff` — при добыче гостя это марионетка, баффов гостя на ней не было | Гость шлёт `buff[тип, 0..3]` (раз в секунду при изменении), хост кладёт на марионетку. Сам шрайн (его откат) у гостя и хоста не синхронизируется — не разбиралось | бафф гостя появился на марионетке (лог `1 active`) |
-| 12 | Друид дал гостю сундук за второй квест — у хоста сундука нет | Квест сдаётся на копии NPC у гостя; созданное наградой (`Other_12`) оставалось у гостя | Не-дроп, созданный наградой NPC у гостя, уходит хосту как постройка гостя | слот 4: `completeSeed` у гостя → сундук у обоих |
-| 16 | Хост не видит дроида гостя | Спутники приходят с миром хоста; скрафченный гостем (`GainItem`) был только у гостя и летал за марионеткой хоста | Свои спутники гостя летают за ним; хост держит копии у марионетки гостя (без работы: не в `global.droids`). Хосту при этом засчитывается достижение «Robotic» | гость получил дроида → копия у хоста, без краша |
+## Findings and changes
 
-## Данжи (18): механики загадок и их синхронизация
+- **Basic gear reset when the skill tree opened:** Creating the skill-tree avatar ran the game's player-create code against the real local player and restored starter gear. The gear hook now ignores this unrelated avatar creation. The skill-tree harness confirmed that three unintended resets were skipped.
+- **Guest boss summons and scrolls:** Guest-created bosses, enemies, and animals are now sent to the host for authoritative creation and world synchronization. A debug test confirmed the summoned Slime King appeared on both clients.
+- **Guest amulets and buffs:** The host was calculating guest loot bonuses and shrine effects from an incomplete puppet inventory/buff state. Guests now send their equipment and buff state; the host mirrors that state onto the acting puppet. The guest-loot test verified the relevant amulet on the host's puppet.
+- **Drop stacking near beacons:** The host's drop logic can merge new drops into a nearby stack. The guest message now includes stack state. Beacon behavior itself was not reproduced consistently and still needed a more precise live scenario.
+- **Droid rendering:** A droid could be drawn before its first End Step initialized its drawing variables. The mod suppresses that first premature draw.
+- **Purchased islands:** Host and guest could generate different island shapes despite using the same seed because spawned objects also consume random values. The host now sends the authoritative land map after purchase; the guest applies differences. The land-map test reduced the mismatch count from 17 to zero.
+- **Museum menus and traders:** Rebuilding the interior during a guest save could invalidate the open socket-menu owner. The owner is rebound to the rebuilt instance. Trader NPCs are now synchronized as world objects.
+- **Large skeletons:** Their alpha and large-skeleton flag are now included in synchronized state.
+- **Bombs:** Other players receive a visual-only bomb and a visual explosion/sound; they do not receive duplicate blast damage. A two-way test showed the visual bomb was removed after detonation.
+- **Shrines:** Guest buff state is mirrored onto the host puppet. The shrine's own cooldown behavior was not fully investigated.
+- **Druid quest rewards:** Objects created by an NPC reward on the guest are forwarded to the host.
+- **Void:** Multiple issues remained at this point: guest respawn location, guest timer/enemy count, inconsistent terrain, and mixed world/Void state after return. The Void synchronization work is documented in VOID.md.
 
-Входят все вместе (решение пользователя): хост решает, гости следуют (`dungeons.cpp`). Мир хоста сохраняется перед
-входом, у гостя — его копия; на выходе оба загружают свой мир. Смерть в данже — подъём у входа.
+## Verification
 
-| Данж (комната) | Механика | Объекты | Как синхронизируется |
-|---|---|---|---|
-| все | зажечь столбы-фонари (удар или E) | `objDungeonLantern` | зажжённый у одного зажигается у другого; у хоста — от имени гостя, поэтому последний открывает проход |
-| гробница (14), пустынная башня (18) | толкать электрокубы (E) на приёмники | `objElectricCube`, `objReceptor(Big)`, `objElectricBarrier` | E гостя делает хост от имени марионетки; место куба и «под током» — от хоста |
-| лабиринт черепов (15) | кровавый алтарь (выбор дара) | `objBloodAltar` | E остаётся у гостя (меню и бафф его), «использован» уходит хосту |
-| пещера кристаллов (16) | поворачивать зеркала под лазер (E) | `objMirror` | E — у хоста; угол — от хоста |
-| храм огня (17) | рунные столбы по порядку (E), жаровни | `objRunicPillar`, `objFireTempleBrazier` | E — у хоста; руна (кадр) и «использован», «решено» — от хоста |
-| кладбищенская башня (19) | вставить самоцветы в столбы (E) | `objGemSocketPillar` | E у гостя (самоцвет из его инвентаря), «решено» уходит хосту |
-| снежная башня (20) | набрать символы на терминалах (E) | `objComputerTerminal` | E — у хоста; символ (кадр) — от хоста |
-| вулканическая башня (21) | вдавить столбы (E) | `objVolcanoPushDownPillar` | E — у хоста; «вдавлен», «решено» — от хоста |
-| везде | двери, барьеры, ломаемые и заросшие стены открываются | `objDungeonDoor` и др. | объекты мира: исчезли у хоста — исчезли у гостей |
-| везде | флаги «загадка решена» | `global.puzzle` | от хоста |
-
-Проверка: `tools/gametest/dungeon.ps1 -Room <14..21>` (вход/выход вместе, одинаковые объекты, фонарь, куб, E по
-механике, смерть, мир после выхода).
+The land-map, guest-loot, museum-menu, summon, and bomb scenarios had harness or debug checks. Some visual and full in-game combat cases remained unverified.

@@ -1,65 +1,31 @@
-# Void в коопе
+# The Void in co-op
 
-Источник истины — Void одиночной игры (декомпиляция: `VoidLoad`, `ZoneGoTo`, `ZoneLoader`, `VoidControl`,
-`objVoidPortal`, `objVoidLeaderboard`). Код — `native/src/voidzone.cpp`, тест — `tools/gametest/void.ps1`.
+Implementation: native/src/voidzone.cpp. The Void remains a zone of the normal game room, not a separate room. In the base game, global.zoneCurrent distinguishes the overworld zone from the Void zone.
 
-## Как Void устроен в игре
+## Base-game behavior
 
-- Void — не комната, а **зона** комнаты мира (`rmGame`): `global.zoneCurrent` 0 — мир, 1 — Void (`IsVoidZone`).
-- Портал Void (`objVoidPortal`, крафтится в мире) по E (`Other_11`) вызывает `VoidLoad`: из мира
-  `global.gameModifier = 0`, затем `gameModifier += 1` (**это номер уровня**; на 5/10/20/30 — достижения) и
-  `ZoneGoTo(1)`. `ZoneGoTo` делает `SaveGame` и создаёт `objTransition` с `target` = зона; на затемнении
-  `ZoneLoader` перестраивает `rmGame` под зону. Зона Void не сохраняется — каждый уровень генерируется заново.
-- `VoidControl` (persistent). `init` = истина, пока уровень не создан: `Step_1` ждёт загрузку зоны и **за один шаг**
-  генерирует уровень — острова рисуются на поверхности и переводятся в тайлы, ресурсы и враги (`ResourceSpawn`
-  с `resourcePool`/`enemyPool`), игрок ставится на старт, плашка «уровень N» (`objDungeonIntro`), `objVoidStart`;
-  потом `init` = ложь. `Step_0` пока `init` ничего не делает.
-- `Step_0`: врагов (`parEnemy`) не осталось → `levelIsComplete`, на каждом 5-м уровне сундук Void (`objTreasureChestVoid`),
-  иначе портал дальше (`VoidSpawn`), `portalPosition` = [x, y] портала (по нему `Draw_73` рисует стрелку).
-  Пока уровень не пройден — `timerCurrent -= 1` за шаг (стоит, пока игрок проходит через портал); на 0 —
-  `objVoidLeaderboard`, `killVoidPortals` = 1.
-- Смерть в Void (`objPlayer/Step_1`) — тоже таблица рекордов вместо game over. Кнопка таблицы — `ZoneGoTo(0)`,
-  назад в мир (сохранённый при входе).
+Using the Void portal starts a run, increments the level number, saves the world, and transitions into the Void zone. Each level is generated again rather than loaded from a persistent level save. The Void controller creates the level, resources, enemies, player start, timer, and next portal. When the enemies are gone, the level is complete; every fifth level has a Void treasure chest. Running out of time displays the leaderboard. Returning from the leaderboard goes back to the overworld.
 
-## Что было в коопе (плейтест 11, STATUS.md)
+## Co-op model
 
-Синхронизация знала только комнату. Хост в Void и гость в мире — оба в `rmGame`: объекты уровня хоста (враги,
-руда) приходили гостю в его мир, а сам гость в Void не попадал. Вошли оба — каждый генерировал свой уровень (суша
-разная), у гостя свой `VoidControl` видел «врагов нет» (враги хоста приходят позже) и сразу открывал портал дальше,
-а таймер стоял или шёл сам по себе.
+The host is authoritative for the Void run. Guests follow the host's level, seed, timer, completion state, and portal position.
 
-## Как сделано
+- A shared place identifies the normal room or a Void level. Void places use the level number added to a dedicated base value, so different Void levels are distinct places.
+- When the host starts a level, the seed and shared place are sent to guests. Guests use the host's seed for generation and suppress their local resource/enemy spawns; the host's world state supplies those entities.
+- The host sends the level number, timer, completion flag, and portal position. Guest timers advance locally between host updates.
+- The host controls level transitions. A guest entering a portal asks the host to move the group to the corresponding place.
+- A guest entering the session after the host has already started a Void run requests the current seed and level. The request repeats until the guest reaches the host's level. The host accepts at most one request per guest every five seconds, so repeated packets cannot trigger an unbounded seed/place broadcast.
+- A guest using the overworld portal is asked whether to join the host's Void or remain in the overworld. No transition or network request is made until the player chooses.
+- A death during a co-op run respawns the player at the safe start for the current level; it does not end the other players' run.
 
-- **Место вместо комнаты.** `voidzone::Place`: комната, а в Void — `1000 + уровень`. Логика «общей комнаты» из
-  `dungeons.cpp` работает с местами: каждый уровень — своё место, при смене реплики и враги начинаются заново, гость
-  идёт за хостом, как в подземелье (`kGoRoom`/`kAskRoom`). `sync::ResetForNewPlace` при этом оставляет спавны хоста,
-  ещё не отправленные: уровень генерируется в begin step, раньше, чем смена места замечена.
-- **Вход и уровни.** `VoidLoad` хоста: новый seed уходит гостям (`kVoidSeed` 112), затем «все в место 1000+N».
-  `VoidLoad` гостя (портал в мире или портал дальше) — просьба к хосту; хост идёт, все следом. Гость, получив
-  «место 1000+N», сам вызывает `VoidLoad` и ставит `gameModifier` = N.
-- **Генерация.** `VoidControl Step_1`, пока `init`: `random_set_seed(seed хоста)` перед, `randomize` после — острова
-  одинаковые у всех (проверено: карта суши хоста ничего не исправляет). У гостя всё, что генерация спавнит, удаляется
-  (`BeginSuppressSpawns`) — ресурсы и враги приходят от хоста. Хост через 2 с шлёт карту суши (подстраховка).
-- **Таймер и конец уровня — хоста.** У гостя `Step_0` выполняется с `levelIsComplete` = 1 (остаётся только вид), потом
-  ставятся значения хоста: `kVoidState` 113 (уровень, `timerCurrent`, пройден ли, `portalPosition`) дважды в секунду
-  и при изменениях; между сообщениями таймер гостя идёт сам. Пока хост в переходе или уровень не создан, состояние не
-  шлётся (иначе «пройден» старого `VoidControl` уходило под номером нового уровня).
-- **Таймер вышел.** У хоста — как в игре; гость по таймеру хоста показывает свою таблицу рекордов. Кнопка таблицы
-  (`ZoneGoTo(0)`) у гостя — просьба к хосту; хост возвращается в мир, все следом.
-- **Смерть.** В коопе смерть — не конец забега (как в подземельях): игрок встаёт там, куда его поставила генерация
-  уровня (`voidzone::StartPoint`). В одиночной игре смерть заканчивает забег — здесь остальные играют дальше.
+When the host returns to the overworld, guests reset their per-run Void state. This reset also happens when a reconnect announcement says the guest is already in the overworld, so a stale level number cannot cause a later portal use to be treated as an existing run.
 
-## Проверено
+## Safe spawn search
 
-`void.ps1` (хост, гость; 16 проверок, все PASS): оба в Void на уровне 1, гость на старте хоста, суша и враги
-одинаковые, таймер гостя — хоста и идёт, с живыми врагами уровень у гостя не пройден, умерший гость встаёт на старте
-уровня; враги хоста убиты — пройден у обоих, портал у гостя; E гостя по порталу — оба на уровне 2, суша одинаковая;
-таймер на 0 — таблица у обоих; кнопка гостя — оба в мире, миры одинаковые, без GML-ошибок. Мутант `void` (без
-`voidzone.cpp`) — FAIL с первой проверки. `dungeon.ps1` и `regress.ps1` после переделки на места — PASS.
+If the generated start point is in water or solid terrain, land::SafeSpawn searches a 16-pixel grid out to **256 pixels**. The first two rings are exhaustive; rings 3–16 test eight evenly spaced perimeter samples each. Including the original point, this caps the collision predicate at 137 calls in one frame. If no sampled location is suitable, the original point is retained.
 
-## Не проверено
+## Verification status
 
-- Сундук Void на 5-м, 10-м… уровне (`objTreasureChestVoid`, у хоста; у гостя приходит как сундук-сокровище).
-- Втроём-вчетвером (сообщения хоста идут всем, просьбы — хосту; не прогонялось).
-- Гость, вошедший в сессию, когда хост уже в Void.
-- Таблица рекордов Steam у гостя (выгружает свой результат с уровнем хоста).
+The existing Void game harness recorded passing checks for host/guest level agreement, shared seed and terrain, enemy synchronization, timer and completion state, portal transitions, return to the overworld, and absence of GML errors in those scenarios.
+
+The following still require live multiplayer verification: Void treasure chests on milestone levels, three- and four-player runs, and a guest joining a Void run already in progress. The reconnect and fresh-process paths added in this PR have not been tested in a live game.
