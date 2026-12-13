@@ -13,7 +13,7 @@ One line per change; group related fixes into one line.
 - Co-op chat is available with T through the Forager console. The bundled ForagerCoopChat companion must be enabled on every PC.
 - Reconnecting guests recover their character identity, current shared room, and pending trade result. The host retains the guest's puppet, stations, and chest keys during the reconnect window.
 - Chest keys are refunded when the host cannot use them, and completed chest rewards are replayed after reconnects or place changes. Abandoned temporary trade checkpoints are reclaimed with a player-visible notice.
-- The Void supports late joins into the host's current level, a guest choice at the portal to join or remain in the world, and safe spawn placement when a generated start is blocked.
+- The Void supports late joins into the host's current level, with per-guest request throttling to prevent repeated broadcasts; blocked starts and respawns use a bounded safe-spawn search out to 256 px.
 - Steam links tolerate brief interruptions, retry refused packets, and reconnect instead of immediately returning the guest to the menu. Unreachable dungeon rooms are not reloaded indefinitely.
 - Trade, reconnect, and recovery messages are in English. **The network protocol is 31. Every player must use the same build on the host and all guests.**
 
