@@ -12,6 +12,7 @@ namespace coop::land::spawn_search {
 template <class IsFree>
 bool Find(double originalX, double originalY, double grid, int maxRing, IsFree&& isFree, double* outX, double* outY) {
     if (outX == nullptr || outY == nullptr || grid <= 0 || maxRing < 0) return false;
+    maxRing = (std::min)(maxRing, 16);  // the production search radius is capped at 256 px
     *outX = originalX;
     *outY = originalY;
     if (isFree(originalX, originalY)) return true;
