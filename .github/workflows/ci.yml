@@ -40,6 +40,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $spawn = Join-Path $env:RUNNER_TEMP 'spawn_search_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\spawn_search_test.cpp /Fe:$spawn
+          if ($LASTEXITCODE -ne 0) { throw 'spawn_search_test compilation failed' }
+          & $spawn
+          if ($LASTEXITCODE -ne 0) { throw 'spawn_search_test failed' }
+
+          $peerLimit = Join-Path $env:RUNNER_TEMP 'peer_step_limit_test.exe'
+          cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\peer_step_limit_test.cpp /Fe:$peerLimit
+          if ($LASTEXITCODE -ne 0) { throw 'peer_step_limit_test compilation failed' }
+          & $peerLimit
+          if ($LASTEXITCODE -ne 0) { throw 'peer_step_limit_test failed' }
+
           $chat = Join-Path $env:RUNNER_TEMP 'chat_test.exe'
           cl /nologo /std:c++17 /EHsc /Od /MDd /D_DEBUG tools\gametest\chat_test.cpp native\src\chat.cpp /Fe:$chat
           if ($LASTEXITCODE -ne 0) { throw 'chat_test compilation failed' }
