@@ -178,21 +178,40 @@ bool Enqueue(Connection& connection, const FramePtr& frame) {
     return queued;
 }
 
+// A close can race a Steam packet retry. A clean close may drain the current frame for at most
+// kCloseSendTimeoutMs; an immediate close abandons it at once. Read the non-atomic queue flags under their lock.
+bool SteamWriteCancelled(Connection& connection) {
+    bool closing = false;
+    bool abandon = false;
+    {
+        std::lock_guard<std::mutex> guard(connection.queueLock);
+        closing = connection.closing;
+        abandon = connection.abandon;
+    }
+    if (abandon) return true;
+    const DWORD closeAt = connection.closeAt.load();
+    return closing && closeAt != 0 && GetTickCount() - closeAt >= kCloseSendTimeoutMs;
+}
+
 // A blocking send; send() may take a large frame in several pieces. Over Steam the frame goes in packets of up to
 // kP2PChunk, which arrive in order and are joined again (FeedSteam).
-bool Write(const Connection& connection, const std::vector<uint8_t>& frame) {
+bool Write(Connection& connection, const std::vector<uint8_t>& frame) {
     if (connection.steamId != 0) {
         for (size_t at = 0; at < frame.size(); at += kP2PChunk) {
             const size_t size = (std::min)(kP2PChunk, frame.size() - at);
             // Steam can transiently refuse a packet (session setup, congestion, a full buffer), and a peer whose
             // Wi-Fi dropped for a second or two refuses them all until it is back. One refusal used to end the
             // link after a second of retries, and every such end is a reconnect: at the host a new peer id, a new
-            // puppet and forgotten drops. Wait a dropout out instead; only this link's writer waits, and the queue
-            // cap still drops a peer that never reads again.
+            // puppet and forgotten drops. Wait out a short dropout, but never let a close wait behind the full
+            // five-second retry budget.
             bool ok = false;
             for (int attempt = 0; attempt < kSteamSendTries && !ok; ++attempt) {
+                if (SteamWriteCancelled(connection)) return false;
                 ok = steam::SendP2P(connection.steamId, frame.data() + at, static_cast<uint32_t>(size));
-                if (!ok) Sleep(kSteamSendRetryMs);
+                if (!ok) {
+                    Sleep(kSteamSendRetryMs);
+                    if (SteamWriteCancelled(connection)) return false;
+                }
             }
             if (!ok) return false;
         }
