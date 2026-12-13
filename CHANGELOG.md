@@ -35,7 +35,7 @@ One line per change; group related fixes into one line.
 - Key chests never eat a key: if the host cannot use it, the guest gets the key back and can try again.
 - Fewer disconnects: Steam links tolerate a longer silence and a slow greeting, a failed Steam packet is retried
   for a few seconds (so a second of lost Wi-Fi no longer tears the link down), and a guest reconnects to the host
-  instead of dropping to the menu. A short network hiccup keeps the guest's session state for ten seconds instead
+  instead of dropping to the menu. A short network hiccup keeps the guest's session state for approximately 30 seconds instead
   of three, a join gives up on an unreachable host in three seconds and retries, and a dungeon room that cannot be
   reached is not reloaded forever.
 - Install this DLL on the host and every guest (protocol 27).
