@@ -41,6 +41,8 @@ std::vector<std::pair<uint8_t, std::string>> TradePartners();
 int ParticipantCount();
 bool GameMenuOpen(yyc::CInstance* player);
 void RejoinAfterTrade(yyc::CInstance* player);
+// Host: committed trade files are durable but the live inventory could not be updated; return to the menu to reload.
+void HostReloadAfterTrade(yyc::CInstance* player);
 Role CurrentRole();
 bool IsConnected();
 // The world's Draw GUI End: a guest whose link is down says so, so a reconnect does not look like a freeze.
