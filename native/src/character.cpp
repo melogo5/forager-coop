@@ -15,6 +15,8 @@
 
 #include "MinHook.h"
 #include "files.h"
+#include "trade.h"
+#include "trade_capture.h"
 #include "log.h"
 #include "puppet.h"
 #include "world.h"
@@ -26,7 +28,7 @@ namespace fs = std::filesystem;
 namespace {
 
 enum MessageType : uint8_t {
-    kGuestHello = 30,     // guest -> host: name
+    kGuestHello = 30,     // guest -> host: process nonce, needs-character flag, and name
     kCharacter = 31,      // host -> guest: u8 hasData, stored Data.cin
     kCharacterSave = 32,  // guest -> host: the guest's Data.cin
     kGearState = 33,      // guest -> host: the guest's owned gear, a float per category (gearCurrent)
@@ -62,12 +64,29 @@ yyc::ScriptFn g_origGearEdit = nullptr;
 // Guest state.
 std::atomic<bool> g_answered{false};
 std::atomic<bool> g_hasStored{false};
-bool g_swapDone = false;
+std::atomic<bool> g_swapDone{false};
 unsigned g_steps = 0;
 unsigned g_settle = 0;
 
-// Host state: the name each guest introduced itself with.
+// Host state: a guest's assigned name remains reserved while it is active or in the reconnect hold.
+// The character file itself outlives the reservation, so the same guest can reclaim its name after the hold.
 std::map<net::PeerId, std::string> g_guestNames;
+std::map<net::PeerId, uint64_t> g_guestNonces;  // current peer -> process nonce
+std::map<uint64_t, std::string> g_guestNamesByNonce;  // process nonce -> stable guest identity
+
+void ForgetNonceIfUnused(uint64_t nonce) {
+    for (const auto& [peer, known] : g_guestNonces) {
+        (void)peer;
+        if (known == nonce) return;
+    }
+    g_guestNamesByNonce.erase(nonce);
+}
+
+// Guest process identity: stable across transport reconnects, different after a process restart.
+const uint64_t g_processNonce = [] {
+    const uint64_t value = GetTickCount64() ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32);
+    return value == 0 ? uint64_t{1} : value;
+}();
 
 // Guest: our own name (set from the COOP menu before joining).
 std::string g_ownName;
@@ -112,18 +131,19 @@ std::string FileKey(const std::string& name) {
 
 // Host: `name`, or name_2, name_3... if a guest linked now goes by it: two guests never share a character.
 std::string FreeName(const std::string& name, net::PeerId peer) {
-    const std::vector<net::PeerId> linked = net::Peers();
+    // g_guestNames includes every active peer and every peer inside the reconnect hold, not just live sockets.
+    // HostPeerLeft erases the reservation after the hold expires, allowing a later join to reclaim its saved file.
     const auto taken = [&](const std::string& candidate) {
-        for (const net::PeerId other : linked) {
-            const auto found = g_guestNames.find(other);
-            if (other != peer && found != g_guestNames.end() && FileKey(found->second) == FileKey(candidate)) {
-                return true;
-            }
+        for (const auto& [other, existing] : g_guestNames) {
+            if (other != peer && FileKey(existing) == FileKey(candidate)) return true;
         }
         return false;
     };
     std::string candidate = name;
-    for (int n = 2; taken(candidate); ++n) candidate = name + "_" + std::to_string(n);
+    for (int n = 2; taken(candidate); ++n) {
+        const std::string suffix = "_" + std::to_string(n);
+        candidate = name.substr(0, kMaxName-suffix.size()) + suffix;
+    }
     return candidate;
 }
 
@@ -261,9 +281,23 @@ bool InstallHooks(bool (*isGuest)()) {
     return status == MH_OK;
 }
 
+bool Introduced(net::PeerId peer) { return g_guestNames.count(peer) != 0; }
+
 std::string HostGuestName(net::PeerId peer) {
     const auto found = g_guestNames.find(peer);
     return found != g_guestNames.end() ? found->second : "guest";
+}
+
+void HostPeerLeft(net::PeerId peer) {
+    // Called after this tick's message inbox and chest departure handling have been drained. Keep the nonce-keyed
+    // identity while another peer id is still associated with the same guest process; a reconnect can be assigned
+    // a different PeerId if the old transport link has not yet been removed.
+    g_guestNames.erase(peer);
+    const auto found = g_guestNonces.find(peer);
+    if (found == g_guestNonces.end()) return;
+    const uint64_t nonce = found->second;
+    g_guestNonces.erase(found);
+    ForgetNonceIfUnused(nonce);
 }
 
 std::wstring GuestDataFile(const std::string& name, const char* extension) {
@@ -294,9 +328,18 @@ void SetGuestName(const std::string& name) {
 }
 
 void GuestOnConnect(net::PeerId host) {
+    // The nonce distinguishes a transport reconnect in this still-running process from a fresh process that
+    // reused a remembered PeerId after a crash. A fresh process needs the host's stored character; a reconnect
+    // must keep its newer in-memory character and only receive a world/room resnapshot.
     const std::string name = g_ownName.empty() ? SavedGuestName() : g_ownName;
-    net::SendTo(host, kGuestHello, name.data(), name.size());
-    Log("character: introduced as '%s'", name.c_str());
+    const uint8_t needsCharacter = g_answered.load() ? 0 : 1;
+    std::vector<uint8_t> hello(sizeof(g_processNonce) + sizeof(needsCharacter) + name.size());
+    memcpy(hello.data(), &g_processNonce, sizeof(g_processNonce));
+    hello[sizeof(g_processNonce)] = needsCharacter;
+    memcpy(hello.data() + sizeof(g_processNonce) + sizeof(needsCharacter), name.data(), name.size());
+    net::SendTo(host, kGuestHello, hello.data(), hello.size());
+    Log("character: introduced as '%s' (process nonce %llu)", name.c_str(),
+        static_cast<unsigned long long>(g_processNonce));
 }
 
 bool GuestHandleReceive(const net::Message& message) {
@@ -315,7 +358,10 @@ bool GuestHandleReceive(const net::Message& message) {
 bool GuestReady() { return g_answered; }
 
 void GuestUploadNow() {
-    const std::vector<uint8_t> data = ReadFile(fs::path(world::GuestSlotPath()) / L"Data.cin");
+    // After a trade, a disk read can still observe an older asynchronous save.
+    const auto* latest = trade::LatestGuestSave();
+    const auto disk = latest ? std::vector<uint8_t>{} : ReadFile(fs::path(world::GuestSlotPath()) / L"Data.cin");
+    const auto& data = latest ? *latest : disk;
     if (data.empty()) {
         Log("character: save produced no Data.cin");
     } else if (!net::Send(kCharacterSave, data.data(), data.size())) {
@@ -463,19 +509,50 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
         return true;
     }
     if (message.type == kGuestHello) {
-        const std::string asked = SafeName(std::string(message.payload.begin(), message.payload.end()));
-        const std::string name = FreeName(asked, message.from);
+        constexpr size_t kGreetingHeader = sizeof(uint64_t) + sizeof(uint8_t);
+        if (message.payload.size() < kGreetingHeader) {
+            Log("character: guest %u sent a truncated greeting", message.from);
+            return true;
+        }
+        uint64_t nonce = 0;
+        memcpy(&nonce, message.payload.data(), sizeof(nonce));
+        if (nonce == 0) return true;
+        const bool needsCharacter = message.payload[sizeof(nonce)] != 0;
+        const std::string asked =
+            SafeName(std::string(message.payload.begin() + kGreetingHeader, message.payload.end()));
+        // A process nonce is the identity. PeerId is only a transport slot and can change when an old Steam
+        // connection still occupies the remembered id while the same process reconnects.
+        const auto peerIdentity = g_guestNonces.find(message.from);
+        if (peerIdentity != g_guestNonces.end() && peerIdentity->second != nonce) {
+            const uint64_t oldNonce = peerIdentity->second;
+            g_guestNonces.erase(peerIdentity);
+            ForgetNonceIfUnused(oldNonce);
+        }
+        const auto previous = g_guestNamesByNonce.find(nonce);
+        const bool freshProcess = previous == g_guestNamesByNonce.end();
+        const std::string name = freshProcess ? FreeName(asked, message.from) : previous->second;
+        if (freshProcess) g_guestNamesByNonce[nonce] = name;
+        g_guestNames[message.from] = name;
+        g_guestNonces[message.from] = nonce;
         if (name != asked) {
             Log("character: '%s' is playing already; guest %u plays as '%s'", asked.c_str(), message.from,
                 name.c_str());
         }
-        g_guestNames[message.from] = name;
-        const std::vector<uint8_t> stored = ReadFile(GuestFile(name));
-        std::vector<uint8_t> payload{static_cast<uint8_t>(stored.empty() ? 0 : 1)};
-        payload.insert(payload.end(), stored.begin(), stored.end());
-        net::SendTo(message.from, kCharacter, payload.data(), payload.size());
-        Log("character: guest %u is '%s' (%s)", message.from, name.c_str(),
-            stored.empty() ? "new" : "stored character sent");
+        if (needsCharacter) {
+            // A fresh host process may have lost its in-memory nonce map while this guest process stayed alive.
+            // Do not replace a live guest's newer in-memory character with the host's last periodic upload.
+            const std::vector<uint8_t> stored = ReadFile(GuestFile(name));
+            std::vector<uint8_t> payload{static_cast<uint8_t>(stored.empty() ? 0 : 1)};
+            payload.insert(payload.end(), stored.begin(), stored.end());
+            net::SendTo(message.from, kCharacter, payload.data(), payload.size());
+            Log("character: guest %u is '%s' (%s; %s)", message.from, name.c_str(),
+                stored.empty() ? "new" : "stored character sent",
+                freshProcess ? "fresh process" : "character response retried");
+        } else {
+            Log("character: guest %u reconnected in the same process as '%s'; keeping its local character",
+                message.from, name.c_str());
+        }
+        // Both cases need the current world snapshot. Only a changed nonce needs a character reload.
         *guestIntroduced = true;
         return true;
     }
@@ -484,7 +561,11 @@ bool HostHandle(const net::Message& message, yyc::CInstance* localPlayer, bool* 
 
 bool HostTakeSave(const net::Message& message) {
     if (message.type != kCharacterSave) return false;
+    if (!Introduced(message.from) || !trade::AcceptCharacterSave(message.from)) return true;
     const std::string name = HostGuestName(message.from);
+    for (const net::PeerId linked : net::Peers()) {
+        if (linked != message.from && Introduced(linked) && FileKey(HostGuestName(linked)) == FileKey(name)) return true;
+    }
     const std::vector<uint8_t>& data = message.payload;
     // An empty or foreign file would replace the stored character and make this guest a new one next time.
     if (data.size() < 4 || memcmp(data.data(), "cndr", 4) != 0) {
@@ -506,6 +587,8 @@ void Reset() {
     g_swapDone = false;
     g_settle = 0;
     g_guestNames.clear();
+    g_guestNonces.clear();
+    g_guestNamesByNonce.clear();
 }
 
 }  // namespace coop::character

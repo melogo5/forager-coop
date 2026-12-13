@@ -27,7 +27,11 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer);
 
 // Host, game thread: `peer` left the session - its key no longer counts, and a chest that now has enough opens.
 void OnPeerLeft(yyc::CInstance* localPlayer, net::PeerId peer);
+void OnPeerJoined(net::PeerId peer);
 
-void Reset();
+// Clear per-session delivery receipts after the session has fully ended (not on room/place resets).
+void ForgetRewardReceipts();
+
+void Reset(yyc::CInstance* localPlayer = nullptr);
 
 }  // namespace coop::chests
