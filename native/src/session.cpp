@@ -1030,6 +1030,15 @@ void RejoinAfterTrade(yyc::CInstance* player) {
     GuestGoToMenu(player, "trade checkpoint is on the host; rejoin");
 }
 
+void HostReloadAfterTrade(yyc::CInstance* player) {
+    if (g_role != Role::kHost || player == nullptr) return;
+    g_notice = "trade was committed; returning to the menu to reload the saved inventory";
+    Log("session: trade committed but the live host inventory could not be updated; returning to the menu to reload");
+    yyc::RValue result{};
+    yyc::At<yyc::ScriptFn>(kScriptRestartGame)(player, player, &result, 0, nullptr);
+    yyc::Free(&result);
+}
+
 Role CurrentRole() { return g_role; }
 int ParticipantCount() { return 1 + static_cast<int>(g_peers.size()); }
 bool IsConnected() { return net::IsConnected(); }
