@@ -53,4 +53,15 @@ int main() {
         }, &x, &y);
         assert(!found && calls == 137 && x == 12 && y == 34);
     }
+
+    // Callers cannot accidentally raise the per-frame work budget by asking for more than 16 rings.
+    {
+        int calls = 0;
+        double x = 12, y = 34;
+        const bool found = Find(12, 34, grid, 100, [&](double, double) {
+            ++calls;
+            return false;
+        }, &x, &y);
+        assert(!found && calls == 137 && x == 12 && y == 34);
+    }
 }
