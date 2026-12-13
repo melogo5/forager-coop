@@ -228,17 +228,19 @@ void TryFinishHostCommit(yyc::CInstance* p) {
         status = "committed - recovering save files";
         return;
     }
+    bool reloadHost = false;
     if (hostBarrier.local >= 0 && !hostBarrier.localExchanged && !hostBarrier.localExchangeFailed) {
         if (!Exchange(p, pair.offer[hostBarrier.local], pair.offer[1 - hostBarrier.local])) {
-            Log("trade: committed images installed but host inventory could not be updated; reloading committed save");
+            // Both committed save images and the peer fences are already durable. Queue the guest decisions first;
+            // the host's normal farewell then follows them on each ordered connection before it leaves the world.
+            Log("trade: committed images installed but host inventory could not be updated; queueing guest commits and reloading host");
             hostBarrier.localExchangeFailed = true;
-            session::RejoinAfterTrade(p);
-            return;
+            reloadHost = true;
+        } else {
+            TrackHostSaves(dir);
+            hostBarrier.localExchanged = true;
         }
-        TrackHostSaves(dir);
-        hostBarrier.localExchanged = true;
     }
-    if (hostBarrier.localExchangeFailed) return;
 
     const Decision decision{hostBarrier.id, 1};
     bool awaitingAck = false;
@@ -260,6 +262,7 @@ void TryFinishHostCommit(yyc::CInstance* p) {
     hostBarrier = {};
     pair = {};
     ClearView(awaitingAck ? "committed - waiting for guest acknowledgement" : "completed");
+    if (reloadHost) session::HostReloadAfterTrade(p);
 }
 
 void CommitHostBarrier(yyc::CInstance* p) {
