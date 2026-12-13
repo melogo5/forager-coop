@@ -1,59 +1,23 @@
-# Интерьеры хоста: можно ли не останавливать мир (исследование 2026-10-21, ~30 мин)
+# Reconstructing interiors without pausing the shared world
 
-Проблема: пока хост в башне волшебника, дереве друида или музее (комнаты 22–24), комнаты мира у него нет — у гостей
-мир стоит. Гипотеза: как с деревом навыков, не уходить из комнаты мира, а собрать интерьер внутри неё (в пустом
-месте за картой) и перенести туда игрока.
+## Problem
 
-## Что выяснено (дамп `COOP_DEBUG_DUMP_ROOMS=1` + `COOP_DEBUG_ROOM=22,23,24`, `interiors.cpp`)
+The wizard tower, druid tree, and museum were separate GameMaker rooms. When the host entered one, the host left the overworld room, which meant the guests' shared world stopped advancing.
 
-Объекты интерьеров — немного и простые (координаты в комнате):
-- **башня волшебника** (22): дверь `objDoorBackToGame` (192, 280), стены `parSolid` ×7, `objBreakableWall` (256, 112) и
-  за ней `objDungeonRoom` (вход в данж — в коопе выключены), сундук, книжные шкафы;
-- **дерево друида** (23): дверь (184, 280), стены ×8, гардероб `objWardrobe` (168, 196);
-- **музей** (24): дверь (192, 376), стены ×36, архивист `objArchaeologist` (224, 312), стенды и наборы `objMuseumBundle`.
-Остальное в комнате — постоянные контроллеры (`WorldControl`, `LightControl`, `uiToolbar`...), они и так в мире.
+## Approach
 
-Пол и стены нарисованы **слоями тайлов** (тайлсеты вроде `sprTilesDruidTreeBack` 224×192), а не объектами. Прочитать
-слои дамп не смог: функций `layer_*` и `tilemap_*` **нет в таблице встроенных функций**, по которой мы ищем имена
-(2502 записи; `builtins layer_get` в порту запросов — пусто). При этом код игры их вызывает (`layer_get_id`,
-`layer_get_all_elements`, `tilemap_get`, `layer_tilemap_create` есть в `decompiled/code/yyvar_map.tsv`) — по номеру
-из своих переменных `<имя>.id`. Значит, вызывать их можно так же, по номеру, — это следующий шаг.
+Rather than move the host into a different room, the mod reconstructs each interior inside the normal world room, in unused space beyond the map. The player and camera are moved to that reconstructed area; the original world room remains active for the session.
 
-Камера в интерьере — та же, что в мире (365.7×205.7).
+The source data comes from the game's data.win room definitions. The generation pipeline extracts room data, converts it with tools/gen_interiors.py, and produces native/src/interior_plans.inc. The plan contains tile layers, backgrounds, sprites, and objects with their transforms.
 
-## Вывод
+The reconstructed interiors are placed around x=1700. The exit door returns the player to the overworld. The camera and culling boundaries follow the reconstructed area. The implementation also keeps reconstructed interior objects out of normal world synchronization and save handling.
 
-Препятствий-тупиков не видно: объекты пересоздаются просто, слои тайлов можно и прочитать, и создать в комнате мира
-(`layer_tilemap_create`, `tilemap_set`) — но через вызов по номеру, а не по имени. Объём — как прикидывали: 2–3 больших
-сессии (плюс: сохранение мира не должно захватить интерьер, свет/погода внутри выключаются, реконсил и синхронизация
-не трогают объекты интерьера).
+## Status
 
-## Следующие шаги
+All three interiors are reconstructed in the world room and enabled by default. The old-room fallback can be selected with COOP_ROOM_INTERIORS=0; the reconstructed behavior is the default.
 
-1. Вызов встроенной функции по номеру из `yyvar_map` (`yyc::CallBuiltinById`); дамп слоёв интерьеров через него.
-2. Прототип на дереве друида: интерьер в комнате мира за картой, вход/выход через дверь, мир у гостя идёт.
-3. Музей, затем башня.
+The wizard tower, druid tree, and museum use the same general strategy but different room object and tile data. Changes to the extraction pipeline or generated plans should be checked against all three interiors, not only the druid tree prototype.
 
-Изменения этого исследования не трогают обычную игру: дамп и список комнат — только под `COOP_DEBUG_*`; поиск
-встроенных функций теперь идёт по всей таблице (раньше останавливался на первом «странном» имени — таких нет, поведение
-то же); в порту запросов — `builtins <часть имени>`.
+## Verification notes
 
-## Сделано (2026-10-21)
-
-Все три интерьера собираются в комнате мира — **включено по умолчанию** (`COOP_ROOM_INTERIORS=1` — старые комнаты):
-- данные — из `data.win` (`decompiled/tools/DumpRooms.csx` → `decompiled/data/rooms_interiors.txt` →
-  `tools/gen_interiors.py` → `native/src/interior_plans.inc`): слои тайлов, фон, картинки, объекты с масштабом;
-- интерьер ставится за правым краем мира (x = 1700), игрок переносится туда, камера и границы отсечения — за ним
-  (`AfterWorldEndStep`: игра держит камеру в пределах комнаты); дверь возвращает на `spawnPlayerX/Y`;
-- объекты интерьера не уходят другим игрокам и не трогаются сверкой; воды внутри нет (`WaterCollision`);
-- сохранение мира внутри: на время сохранения интерьер разбирается, игрок — у двери (наш фон-слой без спрайта
-  однажды сломал загрузку мира у гостя), потом интерьер собирается снова;
-- умер внутри — интерьер убирается.
-Найдено по дороге: таблица встроенных функций — ~2780 записей, поиск по имени обрывался на 2502 (имя с пробелом).
-
-Проверено: `interior.ps1` (башня, музей, дерево друида; вход через само дерево, как по E; мир хоста идёт и доходит
-до гостя; выход дверью; комната мира не покидается), `interior_save.ps1` + новая сессия на этом сейве; регресс.
-
-Не проверено / не сделано: гость внутри (тот же код), двое в одном интерьере (у каждого своя копия на тех же
-координатах — должны видеть друг друга), шкаф с костюмами, книжные шкафы, витрины/наборы музея руками, дождь и ночь
-внутри (погода и тьма мира могут быть видны), вход в данж в башне (данжи в коопе выключены).
+The extraction and reconstruction work was developed with room dumps and debug environment variables. These source-level and harness checks do not replace a live multiplayer test while one player enters and exits each interior and another continues to interact with the overworld.

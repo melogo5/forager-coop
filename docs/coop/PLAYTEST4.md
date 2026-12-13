@@ -1,35 +1,23 @@
-# Плейтест 4 (2026-10-22, вдвоём через Steam, ~1 час) — разбор
+# Playtest 4 — 2026-10-22, two players over Steam
 
-Хост — ПК пользователя (`coop_native_4004.log`, `coop_native_26772.log`), гость — друг (5 логов в
-`coop_native_7324.zip`: каждый вылет — новый лог).
+This approximately one-hour session exposed a save-data corruption path and several gameplay attribution issues.
 
-| # | Что увидели | Причина | Что сделано | Проверено |
-|---|---|---|---|---|
-| 10 | Хост упал; мир больше не грузится («UH OH» при загрузке) | в зоне сейва 6 из 20 записей `Herbs` (посадки) — пустые словари; `LoadZone` (строка 244) зовёт `asset_get_index(undefined)`. `SaveGame` пишет запись для каждого экземпляра из `global.herbs` / `global.trueInstanceCache` изнутри `with (id)`; спящий экземпляр будится, только если он есть в `global.deactivatedInstances` (`TrueInstanceExists` → `TemporaryActivate`). Пустая запись = экземпляр уничтожен или спит не в списке. Какой путь коопа так оставляет — **не найдено** | мир пользователя починен (`saveData0`, оригинал — `coop_broken_20261022_saveData0`); инструмент `tools/gametest/cinder_fix.py` убирает пустые записи из списков зоны; перед каждым сохранением хост чистит списки (уничтоженные — вон, спящие вне списка — в список) и пишет в лог, какие | починенный мир грузится у хоста и гостя (13 уровень, 26 монет); подложенные мёртвые id убраны из сохранения. Порча один раз повторилась в тестах (сохранение при входе гостя, до второй версии защиты), потом не повторилась за 5 сохранений |
-| 3 | У гостя вылет раз в ~5 минут (4 раза), у хоста — 1 раз | все — окно игры «UH OH» (GML-ошибка): лог замолкает на 18–30 с, потом `0xC0000005` при закрытии окна. Текст ошибки игра пишет только в `%LOCALAPPDATA%\Forager\error.log`, следующая ошибка его перезаписывает | DLL следит за `error.log` и переписывает каждую ошибку (текст + GML-стек) в свой лог (`crash: the game reported an error`). Следующий плейтест покажет причины | на вызванной ошибке: текст и стек в логе. Совпадения по времени: 2 вылета — у печи гостя (крафт), 1 — после сбора ловушки, 1 — после дерева навыков |
-| 1 | Дроп получает первый ударивший, а не последний | хост помнил «гость бил» до разрушения; удар самого хоста эту пометку не снимал | удар хоста снимает пометку: дроп — тому, кто ударил последним | не проверено в игре |
-| 7 | Навыки «общие»: хост изучил «уголь из камня» — гостю тоже падает уголь | удары гостя хост исполняет от марионетки, но `global.skillUnlocked` — хоста | на время действий за гостя хост подставляет навыки этого гостя (`skills::HostSwapIn/Out`) и возвращает свои; гость отправляет свои навыки хосту сразу после входа (раньше — только при изменении, новый гость не отправлял вовсе) | лог хоста: `acting as guest 1 with its own skills (0 learned; the host's: 12)`; навыки хоста после 30 с ударов гостя те же |
-| 5 | Навык гостя на +3 ячейки хранилища не работает | `objVault` Create ставит `maxSlots` = 6 (+3 с навыком 23) теми навыками, что на месте в момент создания; хранилища гостя создаются из сейва хоста до применения его навыков | раз в секунду у каждого хранилищу ставится `maxSlots` по навыкам **своего** игрока (содержимое — 9 ячеек — общее) | не проверено в игре |
-| 6 | Ремонт построек у гостя — только у него | ремкомплект (`UseRepairKit`: постройки рядом → `hp = hpMax`) работал только у себя | гость шлёт хосту здоровье починенных построек, хост применяет и рассылает остальным | не проверено в игре |
-| 4 | Свиток друида у гостя ничего не спавнит | свиток создаёт `objBigResSpawner` (звездопад — `objStarfallSpawner`), а спавн ресурсов у гостя выключен | спавнер из `UseScroll` у гостя уходит хосту как «постройка гостя»; хост создаёт его за гостя, ресурсы приходят обычной синхронизацией | не проверено в игре |
-| 8 | Покупка острова даёт много опыта | у гостя `SpawnLand` (свой прогон покупки, его объекты затем убираются) давал XP — до 12 начислений сразу, ~45 XP | пока гость подавляет свой спавн, XP не отправляется | не проверено в игре |
-| 9 | Гость открыл сундук — у хоста он пропал | так было решено в PLAYTEST.md #11 («лут одному»); пользователь: «сундук должен быть для всех игроков по разу» | сундуки-сокровища (`objTreasureChest*`, в т.ч. большой, с ключом) после появления — у каждого свои: открытый гостем пропадает только у гостя, хост помнит это (`coop_guests/<имя>.chests`) и при следующем входе гостя убирает его снова; открытый хостом пропадает только у хоста; сверка их не трогает | малый сундук: гость открыл — у хоста остался; хост открыл — у гостя остался; перезаход гостя — открытый им снова убран. Большой без ключа: не открылся, у обоих на месте |
-| 2 | Сундук у гостя на новом острове стоит криво | новый сундук, пока не `grounded`, съезжает с того, на что упал (его Collision-события); гость знал только место появления | хост шлёт, где сундук остановился (сообщение 97) | не проверено на купленном острове |
+## Findings and changes
 
-Протокол 12.
+- **World save failed to load:** The game encountered empty entries in saved Herbs data and later called asset lookup with an undefined value. The exact co-op path that first produced the invalid entries was not identified. The project added save-list validation/repair and logging before saving. A damaged test save was repaired and loaded on both host and guest; one repeat corruption occurred before the second protection update.
+- **Crash diagnostics:** GameMaker errors were written to a shared error.log that could be overwritten by a later failure. The DLL now copies the error text and stack into its own log.
+- **Drop ownership:** Drops should belong to the player who hit the resource or enemy last. The host now clears an earlier guest attribution when the host lands the final hit.
+- **Guest skills:** The host temporarily applies the acting guest's skill tree while executing that guest's actions, then restores the host's own skills.
+- **Vault capacity:** Vault capacity is updated from each player's applicable skill state while shared contents remain consistent.
+- **Repair kits and scrolls:** Guest repairs and guest-created resource/boss spawners were routed to the host for authoritative application. Some cases were only build-checked at the time.
+- **Island purchase XP:** Duplicate guest-side spawn simulation could grant XP repeatedly. Guest-side simulated spawn rewards are now suppressed.
+- **Treasure chests:** The original per-player chest model caused a guest to miss a chest opened by the host while away. The group-key-chest design was introduced later; see PLAYTEST5.md and IDEAS.md.
+- **Chest placement:** The host now sends the settled location of a chest after its physics/grounding step.
 
-## Вылет хоста после разбора (2026-10-23, тестовая сессия пользователя)
+## Follow-up: culling crash
 
-Первая же ошибка, пойманная новым логом: `ProcessCulls` (строка 14) — «Unable to find any instance for object index
-'102027'»: гость убил кабана, а его id остался в списке клетки culling. Игра будит спящих только через `ProcessCulls`,
-который вычёркивает их из `global.deactivatedInstances` и из списка клетки (`stashList`); наш `sync::WakeThen` (и
-повтор уничтожения, и сверка у гостя) будил голым `instance_activate_*` — id оставались в старых списках, разбуженный
-уходил в другую клетку, умирал, и `ProcessCulls` встречал его в старой. Теперь всё будится как в `ProcessCulls`
-(`sync::WakeWhere`). Проверено: после двух минут ударов гостя по врагам — в `deactivatedInstances` 73 записи, ни одной
-мёртвой и ни одного дубля (раньше счётчик «asleep» рос до 186); `regress.ps1` 9 PASS, `culltest.ps1` без расхождений.
-Вероятно, это и источник «спящих вне списка» в испорченном сейве (#10).
+A later test identified a stale instance ID left in a culling cell after an enemy was destroyed. The object had been activated without removing its old sleep-list membership. The wake path was changed to mirror the game's own ProcessCulls bookkeeping. The follow-up test showed no dead IDs or duplicate sleep-list entries; see PLAYTEST5.md.
 
-## Известное ограничение (#9)
+## Verification
 
-Сундук, который хост открыл **до** входа гостя (или пока гостя не было), гостю уже не достанется: его нет в мире
-хоста. Вариант пользователя на будущее — [IDEAS.md](IDEAS.md#сундук-на-всех-2026-10-23-идея-пользователя).
+The repaired test save loaded on both sides. Several fixes in this report were only build-checked or debug-checked at the time, not visually verified in a live session.

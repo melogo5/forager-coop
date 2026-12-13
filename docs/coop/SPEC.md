@@ -1,55 +1,40 @@
-# Forager Coop — спецификация v1
+# Forager Co-op specification
 
-Нативный кооп до 4 игроков через DLL-патч (`version.dll` рядом с `Forager.exe`), билд игры 2.2.2.302.
-Согласовано 2026-10-16. Как реализуем — [ARCHITECTURE.md](ARCHITECTURE.md); код и сборка — [native/README.md](../../native/README.md).
+This specification describes the intended co-op behavior for the Steam build of Forager 4.1.9. Implementation details are in ARCHITECTURE.md; current verification status is in STATUS.md.
 
-## Сессия
+## Session
 
-- До 4 игроков: **хост** и до трёх **гостей** (с 2026-10-20, [MULTIPLAYER.md](MULTIPLAYER.md)). Сеть — локальная: LAN, Hamachi или Radmin.
-- Мир существует только у хоста. Без запущенного сейва хоста играть в этот мир нельзя.
+- Up to four players: one host and up to three guests.
+- Guests can join through Steam invitations or supported direct/LAN networking.
+- The host creates and owns the shared world. Guests cannot continue that world after the host has ended the session.
+- Each guest selects a co-op name. The host stores that guest's character under the reserved name.
 
-### Меню «Кооп»
+## Shared and personal state
 
-- В главном меню игры новый пункт **«Кооп»**.
-- Экран «Кооп» сразу показывает **список серверов в локальной сети**, найденных автоматически
-  (имя хоста, мир, игроков 1/4). Выбор сервера → подключение → гость попадает в мир хоста.
-- Кнопка **«Создать»** сверху: выбрать **новый мир** или **существующий сейв** → мир загружается,
-  сервер запускается и появляется в списке «Кооп» у других игроков.
-- У гостя от подключения не остаётся сейва в обычном списке: мир хоста загружается во временный слот.
-- Если сервер не найден автоматически — запасное поле «Подключиться по IP».
-- Моды Forager mod API не поддерживаются (считаем, что их нет).
+**Shared and host-authoritative:** world terrain and objects, resources and enemies, world progression, island purchases, shared coins, quests, museum progress, common unlocks, stations, storage contents, and group chest state.
 
-## Что общее, что своё
+**Personal to each player:** character identity, inventory, equipment, personal skill points, and the player's own input/UI state. Shared skill unlocks are visible and active for all participants.
 
-| Своё у каждого игрока | Общее (мир хоста) |
-|---|---|
-| Монеты | Острова (покупать может любой игрок, за свои монеты) |
-| Уровень, XP, навыки | Постройки, сундуки (общий доступ) |
-| Инвентарь, снаряжение, инструменты | Ресурсы, мобы, дроп на земле |
-| Здоровье, выносливость (энергия) | Время суток, погода |
-| Дроиды (добыча идёт владельцу) | Достижения, задания NPC, музей, глобальный прогресс |
+Drops and XP are attributed to the player responsible for the final hit. Guests do not independently award themselves shared-world loot.
 
-- Навык, открывающий постройку или контент мира, считается открытым, если он есть хотя бы у одного игрока.
-- Персонаж гостя хранится **у хоста**, отдельно от основного сейва, с привязкой к гостю.
-- Достижения Steam получает только хост.
+## World and movement
 
-## Мир и передвижение
+The host owns shared world simulation. Guests receive synchronized object state and player puppets. The host remains responsible for contested shared interactions such as stations, storage, and chests.
 
-- Каждый ходит где угодно. Хост держит активными объекты вокруг обоих игроков.
-- Хост — единственный источник правды о мире: спавн, урон по объектам, дроп, постройки, сундуки.
-- Свои действия (удар, подбор предметов) гость видит сразу, хост затем подтверждает или поправляет результат.
-- Пауза при открытом меню или инвентаре в коопе отключена: мир продолжает работать.
+A guest entering or leaving an interior must not pause the overworld for the other players. The wizard tower, druid tree, and museum are reconstructed inside the shared world room so the host can visit them without unloading the world.
 
-## Зоны (данжи, боссы, пазлы, Void)
+## Zones and dungeons
 
-- В v1 не реализуются, но в архитектуре для них есть место.
-- Зона одна на всю игру (`global.zoneCurrent`). Переход в зону выполняет хост, оба игрока переносятся вместе.
+The host controls shared transitions into dungeons and the Void. A shared place identifies the overworld, a dungeon room, or an individual Void level. Guests follow the host's place and synchronize the current destination after reconnecting.
 
-## Смерть
+The host is authoritative for the Void seed, level, timer, completion state, and portal position. Guests can request to join an existing host run. Returning to the overworld resets per-run Void state.
 
-- Ни у хоста, ни у гостя нет game over и выхода в меню.
-- Игрок возрождается на центральном стартовом острове с полным здоровьем. Штрафа нет.
+## Death and leaving
 
-## Вне v1
+A player death during co-op should not end the session or force the other players into a game-over state. The player respawns at a safe start for the current shared place or run, according to the implemented game path.
 
-- Подключение через Steam, совместимость с модами, данжи и боссы.
+A guest that chooses Save and exit uploads its character before leaving. A temporary transport dropout retains peer identity and state for a limited reconnect window. A clean goodbye must stop the guest from retrying a departed host.
+
+## Out of scope
+
+A public server browser, persistent dedicated server, direct guest-to-guest networking, player-versus-player combat, and a new standalone dungeon editor are not part of this specification.

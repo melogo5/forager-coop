@@ -1,30 +1,20 @@
-# Плейтест 2026-10-19: два ПК, ~1 час
+# Playtest 1 — 2026-10-19, two PCs, approximately one hour
 
-Первая игра вдвоём по сети. Ниже — найденное, вероятная причина (по коду, без логов) и приоритет.
-P1 — ломает основной цикл или теряет прогресс; P2 — заметно мешает; P3 — косметика.
+This was the first real network session with one host and one guest. Findings were prioritized as P1 (progress or core loop), P2 (major gameplay issue), and P3 (cosmetic).
 
-| # | Что увидели | Вероятная причина | P |
-|---|---|---|---|
-| 1 | При повышении уровня опыт обнуляется у обоих; у гостя уровень не растёт — гость теряет прогресс уровня | Обнуление опыта при повышении — норма. Уровень гостю ставился, только если переменная хранится как real; у персонажа из сейва она может быть целой. **Исправлено**: ставится любое число; проверено `COOP_DEBUG_XP` (уровни 1→4 у нового и вернувшегося гостя). Повышение у гостя теперь даёт ему очко навыка (#9). В лабораторных условиях исходный сбой не воспроизвёлся — проверить в игре | P1 |
-| 2 | Гость забрал предметы из хранилища и сразу вышел — после возврата их нет | Персонаж гостя выгружался хосту только раз в 15 с. **Исправлено**: после «save and exit» гость через ~1 с отправляет хосту только что сохранённого персонажа, потом отключается (проверено: выход на 15-й секунде — хост сохранил персонажа после отключения). Выход крестиком окна по-прежнему теряет последние ≤15 с | P1 |
-| 3 | Частые рассинхроны: сломанный камень остаётся у второго игрока | В логе хоста 228 ударов гостя по объектам, которых у хоста нет (137 камней, 46 деревьев) — миры расходились. **Сделано** (reconcile.cpp): раз в 5 с хост шлёт список объектов (камни, деревья, растения, постройки, мосты) вокруг гостя; гость убирает лишние и добавляет недостающие, если расхождение видно две проверки подряд. Проверено `COOP_DEBUG_DESYNC=1`: лишний у гостя убран через ~5 с, недостающий добавлен через ~10 с | P1 |
-| 4 | Пока игрок в дереве навыков, сломанное вторым у него не исчезает до перезахода (ресурсы при этом начисляются) | Сообщения хоста не применяются вне мира. Теперь чинится сверкой (#3) в течение ~10 с после возврата | P1 |
-| 5 | У хоста не добывается пшеница и волокно | Уточнение: пшеница и хлопок не появляются у гостя до перезахода. Травы растут из «грязи», оставшейся от сломанных объектов (`DirtProcess`), у каждой стороны своей; у гостя росли свои, которых нет у хоста, а хостовые могли не дойти. **Исправлено**: у гостя `DirtProcess` ничего не создаёт (травы — только с хоста, недостающие добавляет сверка #3). Заодно: посадки гостя создаются курсором `objNewSeed`, которого не было в списке действий гостя, — они не доходили до хоста; добавлен. Живьём рост из грязи в тесте не дождался | P1 |
-| 6 | Множитель урона кирки гостя не действует на ресурсы (по мобам действует) | Урон по объекту — `PlayerFind().dmg`; на хосте это `dmg` марионетки, а не гостя. **Исправлено**: гость шлёт свой `dmg` с каждым ударом, хост ставит его марионетке на время удара (в логе хоста `applied (dmg N)`) | P1 |
-| 7 | У гостя нет звука и анимации удара по камню/дереву/объектам | Удар гостя не исполнялся локально — только у хоста. **Сделано**: у гостя событие удара объекта тоже выполняется, «вхолостую» (здоровье временно увеличено и возвращено, созданное удалено, опыт и разрушения не засчитываются) — тряска, вспышка, звук. По врагам — пока нет. Проверено, что ошибок нет; глазами в игре — проверить | P2 |
-| 8 | Слизень, атакуя гостя, летит к хосту, даже за 2 экрана | ИИ врагов на хосте целился в `PlayerFind()` = хост. **Исправлено**: у хоста враг, спрашивающий «игрока», получает ближайшего из двоих (хост или марионетка гостя); в regress в логе `an enemy goes for the guest`. Урон по марионетке по-прежнему не идёт хосту (гостя ранят его собственные копии врагов) | P2 |
-| 9 | Навыки гостя после перезахода становятся как у хоста; предложение — у каждого свои | `global.skillUnlocked` и очки (`WorldControl.availableSkillPoints`) — часть мира хоста. **Сделано** (skills.cpp): см. ниже | P2 |
-| 10 | Плоты (мосты) на воде не видит второй игрок до перезахода | `objBridge` (115) не имеет родителя и не входил в синхронизируемые объекты. **Исправлено**: добавлен; мост гостя появляется у хоста (`COOP_DEBUG_BUILD=115`), обратное направление идёт тем же путём | P2 |
-| 11 | Сундук-загадка (не обычный) открывается обоими — двойная награда | Открытие сундука не передавалось; обычный сундук потом исчезал через синхронизацию разрушения, а сундук с загадки (видимо, у каждой стороны свой) — нет. **Исправлено**: при открытии `objTreasureChest`/`Small`/`Void` другая сторона убирает свою копию (проверено `COOP_DEBUG_CHEST=1`). Если сундук с загадки — другой объект, сказать какой | P2 |
-| 12 | При крафте у гостя не подтягиваются ресурсы из ближайших хранилищ | Крафт считает предметы в хранилищах (`ItemCount` → `objVault` через `global.trueInstanceCache`, плюс что-то с `global.droids`). Содержимое хранилищ раньше передавалось только при закрытии меню; у гостя копии могли быть устаревшими (а хранилище за экраном не находилось). **Сделано**: каждая сторона раз в секунду шлёт хранилища, содержимое которых изменилось (в т.ч. при крафте), и хранилище за экраном будится перед применением. Берёт ли крафт гостя из хранилищ теперь — проверить в игре; если нет, дело в дронах | P2 |
-| 13 | Превью хранилищ показывает не те предметы (внутри — верные) | Превью рисуется из того же `slot`; копия не обновлялась (менялось без меню или хранилище спало за экраном — в логе «chest … not found»). **Исправлено** тем же, что #12 | P3 |
-| 14 | Фонарь-артефакт хоста летает и за гостем | Спутники (`parFamiliar`: фонарь, нимб, дроиды) приходят гостю с миром хоста и следуют за `PlayerFind()` = гость. **Сделано**: у гостя спутники следуют за марионеткой хоста. Если у гостя будет свой фонарь, он тоже полетит за хостом — тогда нужно различать владельца. Глазами не проверено | P3 |
-| 15 | У гостя нет светлячков и других летающих существ | Существа (`parCritter`: светлячки, бабочки, жуки, коровы…) появляются через `ResourceSpawn`, который у гостя выключен, а у хоста не синхронизировались. **Сделано**: хост передаёт их как врагов (позиции, удары, уничтожение); проверено — бабочка хоста появилась у гостя и двигается вместе с хостовой | P3 |
-| 16 | Нет звуков удара (дублирует #7) | — | — |
+## Main findings and follow-up
 
-## Навыки (#9) — сделано
+| Finding | Cause or implementation change | Verification status at the time |
+|---|---|---|
+| Guest level/XP progression could fail when a saved numeric value was an integer rather than a real. | The level hook was changed to accept either numeric representation. The guest's skill-point calculation was fixed in the later skill-tree work. | The debug XP scenario reached levels 1–4 for a new and returning guest; a repeat in the live game was still requested. |
+| Items taken from storage could be lost if the guest left before the periodic character upload. | A guest now uploads the just-saved character immediately after choosing Save and exit, before disconnecting. | A test exit near the end of the 15-second upload interval showed the host receiving the latest character. A hard process/window close could still lose the last upload interval. |
+| Destroyed or missing world objects remained different between host and guest. | Host reconciliation sends nearby resource/building identifiers periodically. A mismatch must persist across checks before the guest removes or creates a local copy. | The debug desync case removed an extra object after about five seconds and restored a missing object after about ten seconds. |
+| Opening a menu or skill tree could pause or desynchronize shared-world interactions. | Menu and skill-tree behavior was moved into the shared world-room implementation; see PLAYTEST2.md and PLAYTEST3.md. | Follow-up tests were recorded in those reports. |
 
-Навыки у каждого игрока свои и не пересекаются; уровень и опыт по-прежнему общие. При каждом повышении
-общего уровня **оба** получают очко навыка; гость тратит свои очки на свои навыки; навыки гостя хранятся в
-его персонаже у хоста и восстанавливаются при входе. Постройки, открытые навыками любого игрока, доступны
-обоим (как сейчас).
+## Skill-tree follow-up
+
+The chosen design is a shared skill tree with personal skill points. A skill unlocked by one player is unlocked for everyone, while each player spends their own points. The shared level grants points to each participant. The current implementation is described in SKILLS.md.
+
+## Test limitations
+
+This report documents one session and its code-level follow-up. A harness result or debug log is not proof that every case works across separate PCs and real Steam network conditions. Later playtest reports record additional fixes and unverified items.
