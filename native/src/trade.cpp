@@ -107,8 +107,11 @@ bool Host() { return session::CurrentRole() == session::Role::kHost; }
 fs::path Guests() { return fs::path(character::WorldNoteFile("trade.pending")).parent_path(); }
 
 std::string GuestKey(Peer peer) {
-    // Peer IDs are allocated by the host process and can change after a host restart. The character filename
-    // is stable for the guest's reserved name, so recovery records must use it instead.
+    // The host has its own save identity. An unintroduced guest has no reserved character filename yet, so use
+    // its unique transport id instead of the shared "guest" fallback returned by HostGuestName().
+    if (peer == net::kHostPeer) return "host";
+    if (!character::Introduced(peer)) return "peer-" + std::to_string(peer);
+    // Once introduced, the character filename is stable across peer-id changes and host restarts.
     const fs::path file(character::GuestDataFile(character::HostGuestName(peer), ".cin"));
     const std::string key = file.stem().u8string();
     return key.empty() ? "peer-" + std::to_string(peer) : key;
