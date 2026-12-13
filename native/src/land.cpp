@@ -1,5 +1,7 @@
 #include "land.h"
 
+#include "spawn_search.h"
+
 #include <windows.h>
 
 #include <cmath>
@@ -333,6 +335,37 @@ bool IsWater(yyc::CInstance* self, double x, double y) {
     const bool water = yyc::ToReal(result) != 0;
     yyc::Free(&result);
     return water;
+}
+
+bool SafeSpawn(yyc::CInstance* self, double* x, double* y) {
+    constexpr double kGrid = 16;  // rmGame's tile grid (kMapStep in this file)
+    constexpr int kMaxRing = 16;
+    const double originalX = *x, originalY = *y;
+    const auto free = [self](double px, double py) {
+        if (IsWater(self, px, py)) return false;
+        yyc::RValue values[2] = {yyc::Real(px), yyc::Real(py)};
+        yyc::RValue result{};
+        const bool called = yyc::CallBuiltin("place_free", self, 2, values, &result);
+        const bool ok = !called || yyc::ToReal(result) != 0;  // a game without place_free still gets water checks
+        yyc::Free(&result);
+        return ok;
+    };
+
+    double safeX = originalX, safeY = originalY;
+    if (!spawn_search::Find(originalX, originalY, kGrid, kMaxRing, free, &safeX, &safeY)) {
+        *x = originalX;
+        *y = originalY;
+        Log("land: no sampled free cell within %d px of the spawn (%.0f, %.0f) - staying there (the ground can be broken)",
+            kMaxRing * static_cast<int>(kGrid), originalX, originalY);
+        return false;
+    }
+    *x = safeX;
+    *y = safeY;
+    if (safeX != originalX || safeY != originalY) {
+        Log("land: spawn at (%.0f, %.0f) is blocked - using a nearby free cell (%.0f, %.0f)", originalX,
+            originalY, safeX, safeY);
+    }
+    return true;
 }
 
 // PlaceLandfill shakes the screen (with (WorldControl) shake = ...) for the player who fills: the other players'
