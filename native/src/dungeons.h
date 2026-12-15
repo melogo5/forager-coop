@@ -22,6 +22,8 @@ int SharedRoom(yyc::CInstance* localPlayer);
 
 // Host: everyone into `place` (the host is on its way there) - the Void's levels and its way out (voidzone.cpp).
 void HostAnnounce(yyc::CInstance* self, int place);
+// Host: resend the current shared place to one newly connected or reappeared guest.
+void HostAnnounceTo(yyc::CInstance* self, net::PeerId peer, int place);
 
 // Guest: asks the host to go to `place` (the guest's own way there was refused).
 void GuestAsk(yyc::CInstance* self, int place);
