@@ -1,5 +1,5 @@
 # Builds the Steam Workshop package from native\build\version.dll (run native\build.ps1 first):
-# mods\ForagerCoop\build\catch_error.dll (the bridge, MSVC x86) and ForagerCoop-Workshop-<version>.zip next to it.
+# mods\ForagerCoop\build\catch_error.dll (the bridge, MSVC x86), ForagerCoop-Workshop-<version>.zip and ForagerCoopChat.zip next to it.
 # Usage: powershell -File mods\ForagerCoop\build.ps1 [-Version v0.1.3]
 param([string]$Version = 'dev')
 $ErrorActionPreference = 'Stop'

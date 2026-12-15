@@ -60,6 +60,14 @@ def main(payload_path: str, bridge_path: str, version: str, out: str) -> None:
             zf.write(mod / name, f'{MOD_NAME}/{name}')
     print(f'{archive}: payload {len(payload)} bytes, bridge {len(bridge)} bytes')
 
+    # The chat companion is a separate Mod API mod and must be installed on every player's PC.
+    chat_dir = ROOT / 'mods' / 'ForagerCoopChat'
+    chat_archive = Path(out) / 'ForagerCoopChat.zip'
+    with zipfile.ZipFile(chat_archive, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for name in ('Main.gml', 'fmConfig.json'):
+            zf.write(chat_dir / name, f'ForagerCoopChat/{name}')
+    print(f'{chat_archive}: companion files packaged')
+
 
 if __name__ == '__main__':
     if len(sys.argv) != 5:
