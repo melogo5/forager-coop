@@ -4,6 +4,7 @@
 #   gamectl.ps1 -GamePid 1234 -Key T              key press (WM_KEYDOWN/UP); names: Enter, Esc, Back, Tab, F1.., letters, digits
 #   gamectl.ps1 -GamePid 1234 -Text "/costatus"   types text (WM_CHAR per character)
 #   gamectl.ps1 -GamePid 1234 -Click 640,360      left click at client coords (WM_MOUSEMOVE + LBUTTON)
+#   gamectl.ps1 -GamePid 1234 -Park               move the window off-screen (a test run must not cover the desktop)
 #   gamectl.ps1 -List                             list Forager windows
 param(
   [int]$GamePid = 0,
@@ -12,6 +13,7 @@ param(
   [string]$Text = '',
   [string]$Click = '',
   [switch]$List,
+  [switch]$Park,
   [int]$HoldMs = 60
 )
 
@@ -27,6 +29,8 @@ public static class GameCtl {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 }
 '@
 }
@@ -101,6 +105,12 @@ if ($List) {
 }
 
 $h = Get-Window $GamePid
+if ($Park) {
+  # Far off any screen, not activated: the window keeps its 1280x720 client area and its messages, but the test run
+  # is out of the way of whatever the owner is doing (windows messages do not need the window to be visible).
+  [GameCtl]::SetWindowPos($h, [IntPtr]::Zero, -32000, -32000, 0, 0,
+    0x0001 -bor 0x0004 -bor 0x0010) | Out-Null  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+}
 if ($Key) { Send-Key $h $Key }
 if ($Text) { Send-Text $h $Text }
 if ($Click) { $xy = $Click.Split(','); Send-Click $h ([int]$xy[0]) ([int]$xy[1]) }

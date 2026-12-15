@@ -16,6 +16,7 @@ $checks = [ordered]@{
   craftmenu  = @{ Script = 'craftmenu.ps1';   Mutant = 'craftmenu' }
   craftasleep = @{ Script = 'craftmenu.ps1';  Mutant = 'craftasleep' }
   void       = @{ Script = 'void.ps1';        Mutant = 'void' }
+  museum     = @{ Script = 'museum_rewards.ps1'; Mutant = 'museum' }
   worlddiff  = @{ Script = 'worlddiff-selfcheck.ps1'; Mutant = '' }
 }
 $rows = @()

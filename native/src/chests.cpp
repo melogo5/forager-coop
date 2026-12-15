@@ -42,10 +42,10 @@ constexpr int kObjItemGet = 289;      // the reward the key chest makes: its `it
 constexpr double kKeyItem = 110;      // what objTreasureChest Other_11 counts and removes (ItemCount/RemoveItem)
 constexpr uint32_t kScriptItemCount = 0x006AB090;
 constexpr uint32_t kScriptRemoveItem = yyc::script::RemoveItem;
-constexpr uint32_t kScriptGainItem = 0x006AC690;
 constexpr int kSlotUsable = 0x8CA;    // decompiled/code/var_slots.tsv: false once the chest has opened
 constexpr int kSlotGrounded = 0x54D;  // true once the chest has stopped sliding off what it landed on
 constexpr int kSlotItem = 0x5B8;
+constexpr int kSlotCompleteBundle = 0x129;  // objTreasureChest: the museum bundle whose reward it is (-4: none)
 constexpr unsigned kEverySteps = 60;
 constexpr double kSameSpot = 4;
 
@@ -130,6 +130,22 @@ void OpenHere(yyc::CInstance* chest, yyc::CInstance* player) {
     g_opening = false;
 }
 
+// objTreasureChest Other_11 opens without a key when the sprite is the keyless one (sprTreasureChestBLue, 1090) and
+// otherwise asks for a key and takes one from the opener. The mod already took a key from every player who put one
+// in (OpenKeyChest), so the chest opens as the keyless one - no second key is taken - and its own sprite is put back
+// right away for the opening animation.
+void OpenWithoutKey(yyc::CInstance* chest, yyc::CInstance* player) {
+    if (!NeedsKeys(chest)) {
+        OpenHere(chest, player);
+        return;
+    }
+    const int id = static_cast<int>(yyc::GetBuiltinReal(chest, yyc::va::YYVar_id));
+    const double sprite = yyc::GetBuiltinReal(chest, yyc::va::YYVar_sprite_index);
+    yyc::SetBuiltinReal(chest, yyc::va::YYVar_sprite_index, kSprKeylessChest);
+    OpenHere(chest, player);
+    if (yyc::FindInstance(id) == chest) yyc::SetBuiltinReal(chest, yyc::va::YYVar_sprite_index, sprite);
+}
+
 // The newest objItemGet (the one an opening just made: ids only grow), or 0.
 int NewestReward(yyc::CInstance* self) {
     int newest = 0;
@@ -140,10 +156,15 @@ int NewestReward(yyc::CInstance* self) {
     return newest;
 }
 
-// The key chest's opening for `player`, and the reward it made (0 if none).
-int OpenForReward(yyc::CInstance* chest, yyc::CInstance* player) {
+// The key chest's opening for `player`, and the reward it made (0 if none). `withoutKey` for the opening of a chest
+// whose keys the mod has already taken from every player.
+int OpenForReward(yyc::CInstance* chest, yyc::CInstance* player, bool withoutKey = false) {
     const int before = NewestReward(player);
-    OpenHere(chest, player);
+    if (withoutKey) {
+        OpenWithoutKey(chest, player);
+    } else {
+        OpenHere(chest, player);
+    }
     const int after = NewestReward(player);
     return after > before ? after : 0;
 }
@@ -153,16 +174,15 @@ void SayKeys(yyc::CInstance* player, int have, int need) {
     stations::Say(player, text.c_str());
 }
 
-// Host: every player's key is in - the host's chest opens with the game's own code (for that it gets back the key
-// it put in), and the guests open theirs with the same reward.
+// Host: every player's key is in - the host's chest opens with the game's own code (without taking another key: it
+// runs as a keyless chest, OpenWithoutKey), and the guests open theirs with the same reward.
 void OpenForEveryone(yyc::CInstance* localPlayer, int chestId, const ChestMsg& msg) {
     yyc::CInstance* chest = yyc::FindInstance(chestId);
     g_keys.erase(chestId);
     g_keyChests.erase(chestId);
     g_keyGiven.erase(chestId);
     if (chest == nullptr) return;
-    CallScript(kScriptGainItem, localPlayer, kKeyItem);
-    const int reward = OpenForReward(chest, localPlayer);
+    const int reward = OpenForReward(chest, localPlayer, true);
     const RewardMsg out{msg, static_cast<float>(reward != 0 ? ReadNumber(reward, kSlotItem) : -1)};
     net::Send(kChestReward, &out, sizeof(out));
     Log("chests: every key is in chest %d at (%.0f, %.0f) - opened for everyone, reward item %.0f", msg.object, msg.x,
@@ -213,6 +233,14 @@ void __cdecl OpenHook(yyc::CInstance* self, yyc::CInstance* other) {
         return;
     }
     const int id = static_cast<int>(yyc::GetBuiltinReal(self, yyc::va::YYVar_id));
+    if (N == 0 && IsMuseumReward(id)) {
+        // Each player has a reward chest of its own, in the local copy of the museum (interiors.cpp, progress.cpp):
+        // it opens with this player's key alone, as in a single-player game.
+        const bool wasUsable = !Opened(id);
+        g_orig[N](self, other);
+        if (wasUsable && Opened(id)) Log("chests: museum reward chest %d opened here", id);
+        return;
+    }
     if (N == 0 && NeedsKeys(self)) {
         OpenKeyChest(self, other, id);
         return;
@@ -261,6 +289,7 @@ void ForEachChest(yyc::CInstance* self, Visit visit) {
 void SendRestingPlaces(yyc::CInstance* self) {
     std::map<int, Spot> seen;
     ForEachChest(self, [&seen](yyc::CInstance* chest, int id) {
+        if (IsMuseumReward(id)) return;  // each player's own museum chest stays where its copy put it
         const double x = yyc::GetBuiltinReal(chest, yyc::va::YYVar_x);
         const double y = yyc::GetBuiltinReal(chest, yyc::va::YYVar_y);
         const auto known = g_spots.find(id);
@@ -305,6 +334,14 @@ bool Read(const net::Message& message, T* out) {
 }  // namespace
 
 bool IsTreasureChest(int object) { return object >= kFirstChest && object <= kLastChest; }
+
+bool IsMuseumReward(int id) {
+    yyc::RValue value{};
+    const bool known = yyc::GetVar(id, kSlotCompleteBundle, &value) && yyc::IsNumber(value) &&
+                       yyc::ToReal(value) >= 0;
+    yyc::Free(&value);
+    return known;
+}
 
 void Tick(yyc::CInstance* localPlayer) {
     if (!net::IsConnected() || ++g_steps % kEverySteps != 0) return;
@@ -378,8 +415,8 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
             WithChest(localPlayer, msg.chest, [localPlayer, msg](int local) {
                 g_keyGiven.erase(local);
                 if (Opened(local)) return;
-                CallScript(kScriptGainItem, localPlayer, kKeyItem);  // the key its opening takes
-                const int reward = OpenForReward(yyc::FindInstance(local), localPlayer);
+                // Its key went in when the guest put it there: the opening must not take another (OpenWithoutKey).
+                const int reward = OpenForReward(yyc::FindInstance(local), localPlayer, true);
                 if (reward != 0 && msg.item >= 0) {
                     yyc::RValue item = yyc::Real(msg.item);
                     yyc::SetVar(reward, kSlotItem, &item);

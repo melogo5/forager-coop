@@ -31,6 +31,7 @@ constexpr size_t kMaxMobs = 2000;        // the count is a u16; more than this m
 constexpr double kFollow = 0.5;          // replica moves this fraction of the way per step
 constexpr double kSnapDistance = 64;
 constexpr double kAdoptDistance = 48;  // a guest enemy this close to an unknown host enemy is the same one
+constexpr int kSlotHpMax = 0x576;     // an enemy's hpMax (decompiled/code/var_slots.tsv)
 constexpr int kNoOne = yyc::kNoOne;
 
 // Globals with the host camera's bounds, used by CullObject/ProcessCulls (decompiled/code/var_slots.tsv).
@@ -497,6 +498,13 @@ void DebugSpawnEnemy(yyc::CInstance* localPlayer) {
     const double x = yyc::GetBuiltinReal(guest, yyc::va::YYVar_x) + 64;
     const double y = yyc::GetBuiltinReal(guest, yyc::va::YYVar_y);
     const int id = static_cast<int>(CallReal(localPlayer, "instance_create_depth", {x, y, -y, double(atoi(value))}));
+    if (yyc::CInstance* enemy = yyc::FindInstance(id)) {
+        // A spawned test enemy used to die within a second or two (the players' droids, the guest's own hits), so
+        // the guest had nothing to hit (regress: guest hits on the host): give it health no test runs out.
+        yyc::RValue health = yyc::Real(100000);
+        yyc::SetVar(id, yyc::slot::hp, &health);
+        yyc::SetVar(id, kSlotHpMax, &health);
+    }
     Log("mobs: debug enemy %s spawned as %d at (%.0f, %.0f)", value, id, x, y);
 }
 

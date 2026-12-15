@@ -29,6 +29,16 @@ function WaitLog([int]$id, [string]$pattern, [int]$seconds) {
   }
   return $false
 }
+# The game's window appears centred on the screen; a test run must not cover what the owner is doing (the checks
+# drive the window with window messages, so it needs neither focus nor visibility): move it far off-screen.
+function ParkWindow([int]$id) {
+  for ($i = 0; $i -lt 100; $i++) {
+    $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if (-not $p) { return }
+    if ($p.MainWindowHandle -ne 0) { & $ctl -GamePid $id -Park | Out-Null; return }
+    Start-Sleep -Milliseconds 100
+  }
+}
 function Launch([hashtable]$envVars) {
   foreach ($k in $envVars.Keys) { Set-Item "Env:$k" $envVars[$k] }
   if ($GodMode) { $env:COOP_DEBUG_GODMODE = '1' }
@@ -37,6 +47,7 @@ function Launch([hashtable]$envVars) {
   foreach ($k in $envVars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   Remove-Item Env:COOP_DEBUG_GODMODE -ErrorAction SilentlyContinue
   Remove-Item Env:COOP_DEBUG_CHEATS -ErrorAction SilentlyContinue
+  ParkWindow $p.Id
   return $p.Id
 }
 function OpenCoop([int]$id) {

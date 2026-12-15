@@ -266,6 +266,7 @@ void FlushSpawns(yyc::CInstance* self) {
         if (byGuest) g_guestDrops.erase(guestDrop);
         yyc::CInstance* instance = yyc::FindInstance(id);
         if (instance == nullptr) continue;
+        if (chests::IsMuseumReward(id)) continue;  // each player's own museum reward, in the local copy of the museum
         const InstanceInfo info = Describe(instance);
         int32_t item = kNoItem;
         int32_t owner = kOwnerAnyone;

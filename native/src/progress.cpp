@@ -6,47 +6,69 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 #include "MinHook.h"
+#include "character.h"
+#include "files.h"
 #include "log.h"
+#include "mutant.h"
 
 namespace coop::progress {
 
 namespace {
 
-// Either way: u8 grid index, u16 width, u16 height, then the cells column by column (f64 each). The receiver keeps
+// Either way: u8 grid index, u16 width, u16 rows, then the cells column by column (f64 each). The receiver keeps
 // the larger value of each cell: donations only ever add, so two donations within a second both stay (each side used
 // to replace the whole thing with the other's, and one of them was lost - with its items already taken).
 constexpr uint8_t kProgressGrid = 90;
+constexpr uint8_t kMuseumStored = 115;   // host -> guest: u32 mask, bundles whose reward chest this guest opened
+constexpr uint8_t kMuseumClaimed = 116;  // guest -> host: u32 mask, bundles whose reward chest it just opened
 constexpr unsigned kEverySteps = 60;
 constexpr int kMaxCells = 4096;
 constexpr double kDsTypeGrid = 5;
 
+// global.museumBundles: a column per bundle (objMuseumBundle `number`), 8 x 12 cells: rows 0..9 how many of the
+// bundle's items are in (everyone sees these), row 10 a reward chest was made, row 11 it was opened. The last two
+// are each player's own: a chest lives in the local copy of the museum (interiors.cpp), so one player's chest being
+// made or opened says nothing about another's. A guest's opened ones are kept with its character on the host; the
+// host's own are the saved grid's row. The museum's grid was taken for a ds_list until playtest 6, so the museum
+// was never shared: ds_list calls on its id reached whatever list had the same number.
+constexpr int kMuseumSharedRows = 10;
+constexpr int kMuseumSpawnedRow = 10;
+constexpr int kMuseumClaimedRow = 11;
+constexpr int kMaxBundles = 32;  // a u32 mask in the messages
+
 struct SharedGrid {
     const char* name;
     int slot;  // a global holding a ds_grid id (decompiled/code/var_slots.tsv)
+    bool ownTail;  // the last rows are each player's own (the museum's chest marks)
 };
-// global.museumBundles: a column per bundle (objMuseumBundle `number`): row i how many of its item i are in, row 10
-// set once it is complete (the save reads it with ds_grid_read). It was taken for a ds_list until playtest 6, so the
-// museum was never shared: ds_list calls on its id reached whatever list had the same number.
 constexpr SharedGrid kGrids[] = {
-    {"museum", 0x68A},
+    {"museum", 0x68A, true},
 };
 constexpr size_t kGridCount = sizeof(kGrids) / sizeof(kGrids[0]);
+constexpr size_t kMuseumGrid = 0;  // kGrids[0]
 
 struct Cells {
-    int width = 0, height = 0;
-    std::vector<double> values;  // column by column
+    int width = 0, height = 0;  // the grid's size here
+    int rows = 0;               // how many of its rows are shared
+    std::vector<double> values;  // column by column, `rows` each
     bool operator==(const Cells& other) const {
-        return width == other.width && height == other.height && values == other.values;
+        return width == other.width && rows == other.rows && values == other.values;
     }
 };
 
 Cells g_last[kGridCount];  // what both sides have, as far as this side knows
 bool g_seen[kGridCount] = {};
+double g_gridId[kGridCount] = {};
+bool g_gridIdSet[kGridCount] = {};
 unsigned g_steps = 0;
+uint32_t g_claims = 0;      // guest: bundles whose reward chest this player already opened
+bool g_claimsKnown = false;  // guest: the host has said which those are (its own, not the host's)
 
 // The museum takes two of an item instead of one (QUESTIONS.md) - the donation is shared, so the price doubles.
 // In the socket menu (objSocketMenu, owner = the museum) an item with fewer than two copies cannot be put in
@@ -90,20 +112,54 @@ double GridCall(yyc::CInstance* self, const char* builtin, std::initializer_list
     return value;
 }
 
-// The grid's cells; false if one is not a number (then it is not shared: a maximum of numbers would not do).
-bool Read(yyc::CInstance* self, double id, Cells* cells) {
+// The grid's cells (the first `maxRows`, or all of them with -1); false if one is not a number (then it is not
+// shared: a maximum of numbers would not do).
+bool Read(yyc::CInstance* self, double id, Cells* cells, int maxRows = -1) {
     cells->width = static_cast<int>(GridCall(self, "ds_grid_width", {id}));
     cells->height = static_cast<int>(GridCall(self, "ds_grid_height", {id}));
+    cells->rows = maxRows < 0 || maxRows > cells->height ? cells->height : maxRows;
     cells->values.clear();
     if (cells->width <= 0 || cells->height <= 0 || cells->width * cells->height > kMaxCells) return false;
     for (int x = 0; x < cells->width; ++x) {
-        for (int y = 0; y < cells->height; ++y) {
+        for (int y = 0; y < cells->rows; ++y) {
             const double v = GridCall(self, "ds_grid_get", {id, double(x), double(y)});
             if (!std::isfinite(v)) return false;
             cells->values.push_back(v);
         }
     }
     return true;
+}
+
+// The mutant: the whole grid shared again (and the chests' rows with it), as before the fix.
+bool WholeGrid() { return Mutant("museum"); }
+
+int GridColumns(yyc::CInstance* self, double id) {
+    return static_cast<int>(GridCall(self, "ds_grid_width", {id}));
+}
+
+// The bundles whose reward chest this player opened here (a bit per bundle column).
+uint32_t ClaimsHere(yyc::CInstance* self, double id) {
+    const int columns = GridColumns(self, id);
+    uint32_t mask = 0;
+    for (int x = 0; x < columns && x < kMaxBundles; ++x) {
+        if (GridCall(self, "ds_grid_get", {id, double(x), double(kMuseumClaimedRow)}) != 0) mask |= 1u << x;
+    }
+    return mask;
+}
+
+// This copy of the museum has no reward chest made yet: the bundles make them again where they are complete.
+void ClearSpawned(yyc::CInstance* self, double id) {
+    for (int x = 0, columns = GridColumns(self, id); x < columns; ++x) {
+        GridCall(self, "ds_grid_set", {id, double(x), double(kMuseumSpawnedRow), 0});
+    }
+}
+
+// A guest's own opened bundles in the grid here (the host's row is the host's own and is left alone on the host).
+void StampClaims(yyc::CInstance* self, double id) {
+    for (int x = 0, columns = GridColumns(self, id); x < columns; ++x) {
+        const double claimed = x < kMaxBundles && ((g_claims >> x) & 1u) != 0 ? 1.0 : 0.0;
+        GridCall(self, "ds_grid_set", {id, double(x), double(kMuseumClaimedRow), claimed});
+    }
 }
 
 // Testing aid: COOP_DEBUG_MUSEUM=<bundle> puts one more of that bundle's first item in ~5 s in, as a donation would.
@@ -198,7 +254,20 @@ bool InstallHooks() {
     return ok;
 }
 
-void Tick(yyc::CInstance* localPlayer) {
+// The museum's own rows in a fresh grid here: no chest made yet, and a guest's opened ones are its stored claims
+// (the host's are in the world's save, the grid's row 11). A whole grid sent by an older host (or the mutant) is
+// merged as it is: both its rows belong to whoever sent it.
+void StartOwnRows(yyc::CInstance* self, size_t i, bool host) {
+    if (kGrids[i].ownTail && !WholeGrid()) {
+        const double id = GridId(i);
+        ClearSpawned(self, id);
+        if (!host && g_claimsKnown) StampClaims(self, id);
+    }
+    g_last[i] = Cells{};
+    g_seen[i] = false;
+}
+
+void Tick(yyc::CInstance* localPlayer, bool host) {
     g_player = localPlayer;
     ++g_steps;
     DebugDonate(localPlayer);
@@ -206,8 +275,24 @@ void Tick(yyc::CInstance* localPlayer) {
     for (size_t i = 0; i < kGridCount; ++i) {
         const double id = GridId(i);
         if (!Exists(localPlayer, id)) continue;
+        if (!g_gridIdSet[i] || g_gridId[i] != id) {  // a new grid: a world loaded or a save took over
+            g_gridIdSet[i] = true;
+            g_gridId[i] = id;
+            StartOwnRows(localPlayer, i, host);
+        }
+        // Guest: a chest opened here goes to the host, to be kept with this character (row 10 is ours too: the
+        // bundle makes the chest when the museum is built, not from the save).
+        if (kGrids[i].ownTail && !WholeGrid() && !host && g_claimsKnown) {
+            const uint32_t claims = ClaimsHere(localPlayer, id);
+            if (claims != g_claims) {
+                g_claims = claims;
+                if (net::Send(kMuseumClaimed, &claims, sizeof(claims))) {
+                    Log("progress: museum rewards opened here: %u, sent", claims);
+                }
+            }
+        }
         Cells cells;
-        if (!Read(localPlayer, id, &cells)) {
+        if (!Read(localPlayer, id, &cells, kGrids[i].ownTail && !WholeGrid() ? kMuseumSharedRows : -1)) {
             static bool reported = false;
             if (!reported) Log("progress: %s holds something other than numbers - not shared", kGrids[i].name);
             reported = true;
@@ -221,17 +306,46 @@ void Tick(yyc::CInstance* localPlayer) {
         if (cells == g_last[i]) continue;
         std::vector<uint8_t> payload(5 + cells.values.size() * sizeof(double));
         payload[0] = static_cast<uint8_t>(i);
-        const uint16_t size[2] = {static_cast<uint16_t>(cells.width), static_cast<uint16_t>(cells.height)};
+        const uint16_t size[2] = {static_cast<uint16_t>(cells.width), static_cast<uint16_t>(cells.rows)};
         memcpy(payload.data() + 1, size, sizeof(size));
         memcpy(payload.data() + 5, cells.values.data(), cells.values.size() * sizeof(double));
         if (net::Send(kProgressGrid, payload.data(), payload.size())) {
-            Log("progress: %s changed here (%dx%d), sent", kGrids[i].name, cells.width, cells.height);
+            Log("progress: %s changed here (%dx%d), sent", kGrids[i].name, cells.width, cells.rows);
             g_last[i] = cells;
         }
     }
 }
 
 bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
+    if (message.type == kMuseumStored) {  // host -> guest: this guest's own opened bundles
+        if (message.from != net::kHostPeer || message.payload.size() != sizeof(uint32_t)) return true;
+        uint32_t claims = 0;
+        memcpy(&claims, message.payload.data(), sizeof(claims));
+        g_claims = claims;
+        g_claimsKnown = true;
+        const double id = GridId(kMuseumGrid);
+        if (localPlayer != nullptr && Exists(localPlayer, id)) {
+            ClearSpawned(localPlayer, id);
+            StampClaims(localPlayer, id);
+        }
+        Log("progress: this guest's museum rewards: %u", claims);
+        return true;
+    }
+    if (message.type == kMuseumClaimed) {  // guest -> host: what it opened here, kept with its character
+        if (message.from == net::kHostPeer || message.payload.size() != sizeof(uint32_t)) return true;
+        uint32_t claims = 0;
+        memcpy(&claims, message.payload.data(), sizeof(claims));
+        const std::string name = character::HostGuestName(message.from);
+        const std::wstring path = character::GuestDataFile(name, ".museum");
+        if (path.empty()) return true;
+        const std::string text = std::to_string(claims) + "\n";
+        if (!files::WriteAtomic(path, reinterpret_cast<const uint8_t*>(text.data()), text.size())) {
+            Log("progress: cannot keep guest '%s' museum rewards", name.c_str());
+            return true;
+        }
+        Log("progress: kept guest '%s' museum rewards (%u)", name.c_str(), claims);
+        return true;
+    }
     if (message.type != kProgressGrid) return false;
     const auto& p = message.payload;
     if (p.size() < 5 || p[0] >= kGridCount) return true;
@@ -243,21 +357,22 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
         Log("progress: invalid museum grid rejected");
         return true;
     }
-    Cells theirs{size[0], size[1], std::vector<double>(count)};
+    Cells theirs{size[0], 0, size[1], std::vector<double>(count)};
     memcpy(theirs.values.data(), p.data() + 5, theirs.values.size() * sizeof(double));
     const double id = GridId(i);
     Cells here;
     if (!Exists(localPlayer, id) || !Read(localPlayer, id, &here)) return true;
-    if (here.width != theirs.width || here.height != theirs.height) {
+    if (here.width != theirs.width || here.height < theirs.rows) {
         Log("progress: %s from the peer is %dx%d, here %dx%d - not taken", kGrids[i].name, theirs.width,
-            theirs.height, here.width, here.height);
+            theirs.rows, here.width, here.height);
         return true;
     }
     int raised = 0;
     for (int x = 0; x < here.width; ++x) {
-        for (int y = 0; y < here.height; ++y) {
-            const size_t k = static_cast<size_t>(x) * here.height + y;
-            if (!std::isfinite(theirs.values[k]) || theirs.values[k] <= here.values[k]) continue;
+        for (int y = 0; y < theirs.rows; ++y) {
+            const size_t k = static_cast<size_t>(x) * theirs.rows + y;
+            const double have = here.values[static_cast<size_t>(x) * here.rows + y];
+            if (!std::isfinite(theirs.values[k]) || theirs.values[k] <= have) continue;
             GridCall(localPlayer, "ds_grid_set", {id, double(x), double(y), theirs.values[k]});
             ++raised;
         }
@@ -270,11 +385,35 @@ bool Handle(const net::Message& message, yyc::CInstance* localPlayer) {
     return true;
 }
 
+void HostOnGuest(const std::string& name, net::PeerId peer) {
+    uint32_t claims = 0;
+    const std::wstring path = character::GuestDataFile(name, ".museum");
+    if (!path.empty()) {
+        std::ifstream in(path.c_str());
+        unsigned long value = 0;
+        if (in >> value) claims = static_cast<uint32_t>(value);
+    }
+    net::SendTo(peer, kMuseumStored, &claims, sizeof(claims));
+    Log("progress: guest '%s' museum rewards: %u sent", name.c_str(), claims);
+}
+
+void MuseumBuilt(yyc::CInstance* localPlayer) {
+    if (localPlayer == nullptr || WholeGrid()) return;
+    const double id = GridId(kMuseumGrid);
+    if (!Exists(localPlayer, id)) return;
+    ClearSpawned(localPlayer, id);  // the chests of the old copy went with it; the bundles make them again
+}
+
 void Reset() {
     for (size_t i = 0; i < kGridCount; ++i) {
         g_last[i] = Cells{};
         g_seen[i] = false;
+        g_gridId[i] = 0;
+        g_gridIdSet[i] = false;
     }
+    g_claims = 0;
+    g_claimsKnown = false;
+    g_player = nullptr;
 }
 
 }  // namespace coop::progress

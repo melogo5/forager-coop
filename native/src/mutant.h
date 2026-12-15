@@ -12,6 +12,7 @@
 //   craftmenu    a craft is own only if the menu is still open at the Tick (the menu closes as the craft starts)
 //   craftasleep  a station asleep here (off-screen) drops out of the scan: its own craft is reported as over
 //   void         the Void as before voidzone.cpp: a level is nobody's place, nobody follows, each counts its own
+//   museum       the museum's reward marks shared again with the whole grid (one player's bundle chests for all)
 #pragma once
 
 #include <windows.h>

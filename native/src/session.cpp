@@ -66,7 +66,7 @@ namespace coop {
 
 namespace {
 
-constexpr uint32_t kProtocolVersion = 22;  // 22: bonk and friendly fire (114), dancing in the state; 21: the Void together (places, seed, level state: 112, 113); 20: world puzzles, ice bolts, signs (105, 108-111), gem sockets no longer shared; 19: the player's aim (mouse) in its state; 18: floor/road tiles, structure variants, everyone's familiars; 17: puzzle pieces by the host's
+constexpr uint32_t kProtocolVersion = 23;  // 23: museum rewards per player (115, 116; the museum grid shares donations only); 22: bonk and friendly fire (114), dancing in the state; 21: the Void together (places, seed, level state: 112, 113); 20: world puzzles, ice bolts, signs (105, 108-111), gem sockets no longer shared; 19: the player's aim (mouse) in its state; 18: floor/road tiles, structure variants, everyone's familiars; 17: puzzle pieces by the host's
                                            // id and spot; 16: item unlocks; 15: a guest greets first (net.cpp); 14: the
                                            // tool swing
 constexpr uint32_t kYYVarImageBlend = 0x01AD8768;  // decompiled/code/yyvar_map.tsv
@@ -342,6 +342,7 @@ constexpr uint8_t kHostOnlyTypes[] = {
     106, 107,            // familiars: a guest's own, kept by the host; a player's own
     108,                 // commands: /chestremove (the host's only)
     112, 113,            // the Void: a level's seed, its timer and end
+    115,                 // progress: the guest's own museum rewards (from its character file)
 };
 
 bool FromGuestButHostOnly(const net::Message& message) {
@@ -422,6 +423,7 @@ void HandleMessages(yyc::CInstance* localPlayer) {
             if (guestIntroduced) {
                 skills::HostOnGuest(character::HostGuestName(message.from), message.from, localPlayer);
                 familiars::HostOnGuest(character::HostGuestName(message.from), message.from);
+                progress::HostOnGuest(character::HostGuestName(message.from), message.from);
                 world::HostRequestSnapshot(localPlayer, message.from);
             }
             continue;
@@ -535,17 +537,16 @@ void ApplyDebugSpeed(yyc::CInstance* localPlayer) {
 }
 
 // Testing aid: COOP_DEBUG_CHEATS=1 turns the world's cheats on (console /give, /spawn...): a new world has them
-// off, and the mode screen's ENABLE CHEATS button does not take clicks sent by the test tools.
+// off, and the mode screen's ENABLE CHEATS button does not take clicks sent by the test tools. A loaded world may
+// hold the flag as any number kind (a saved `false` is not always kReal), so every non-zero number counts as on.
 void ApplyDebugCheats() {
     constexpr int kSlotCheatsEnabled = 0x101;  // global.cheatsEnabled (decompiled/code/var_slots.tsv)
     static const bool enabled = GetEnvironmentVariableA("COOP_DEBUG_CHEATS", nullptr, 0) > 0;
     if (!enabled) return;
-    if (yyc::RValue* cheats = yyc::GlobalVar(kSlotCheatsEnabled)) {
-        if (yyc::ToReal(*cheats) != 0 && (cheats->kind & yyc::kKindMask) == yyc::kReal) return;
-        if ((cheats->kind & yyc::kKindMask) == yyc::kReal || (cheats->kind & yyc::kKindMask) == 0xFFFFFF) {
-            *cheats = yyc::Real(1);
-        }
-    }
+    yyc::RValue* cheats = yyc::GlobalVar(kSlotCheatsEnabled);
+    if (cheats == nullptr || (yyc::IsNumber(*cheats) && yyc::ToReal(*cheats) != 0)) return;
+    yyc::Free(cheats);
+    *cheats = yyc::Real(1);
 }
 
 // In a coop session a death is not a game over (which also reloads the menu and drops the peer):
@@ -769,7 +770,7 @@ void Tick(yyc::CInstance* localPlayer) {
     chests::Tick(localPlayer);
     if (g_role == Role::kHost) coins::HostTick(localPlayer);
     if (g_role == Role::kGuest) coins::GuestTick(localPlayer);
-    progress::Tick(localPlayer);
+    progress::Tick(localPlayer, g_role == Role::kHost);
     displays::Tick(localPlayer);
     signs::Tick(localPlayer, g_role == Role::kHost);
     shots::Tick();

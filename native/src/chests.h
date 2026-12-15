@@ -16,6 +16,10 @@ bool InstallHooks(bool (*isHost)());
 // reconciling.
 bool IsTreasureChest(int object);
 
+// A museum bundle's reward chest (objTreasureChest, `completeBundle` >= 0): each player has its own, opens it with its
+// own key (chests.cpp) in the local copy of the museum (interiors.cpp), and the game keeps it per player (progress.cpp).
+bool IsMuseumReward(int id);
+
 // Game thread, every local player step while connected: the host sends where new chests came to rest.
 void Tick(yyc::CInstance* localPlayer);
 

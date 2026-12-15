@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <utility>
 #include <set>
@@ -10,6 +11,8 @@
 
 #include "MinHook.h"
 #include "log.h"
+#include "progress.h"
+#include "sync_internal.h"
 
 namespace coop::interiors {
 
@@ -215,6 +218,55 @@ void RunCreationCode(const std::vector<std::pair<const Placed*, int>>& coded) {
     }
 }
 
+// The museum's bundle reward chests. The game makes one for a completed bundle at its room's centre
+// (room_width/2, room_height/2). In a session the museum is built inside the world room, so that is the middle of
+// the world, not the museum: the chest is brought here, and `completeBundle` tells it apart from other chests.
+constexpr int kRoomMuseum = 24;
+constexpr int kObjRewardChest = 150;  // objTreasureChest
+constexpr int kSlotCompleteBundle = 0x129;
+constexpr int kSlotDeactivated = 0x16C;  // global.deactivatedInstances (decompiled/code/var_slots.tsv)
+
+bool IsRewardChest(int id) {
+    yyc::RValue bundle{};
+    const bool known = yyc::GetVar(id, kSlotCompleteBundle, &bundle) && yyc::IsNumber(bundle) &&
+                       yyc::ToReal(bundle) >= 0;
+    yyc::Free(&bundle);
+    return known;
+}
+
+// Every bundle reward chest here, awake or put to sleep by the culling (the sleep list keeps them by id).
+std::vector<int> RewardChests(yyc::CInstance* self) {
+    std::vector<int> ids;
+    const auto add = [&ids, self](int id) {
+        if (yyc::FindInstance(id) == nullptr || !IsRewardChest(id)) return;
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+    };
+    const int awake = static_cast<int>(yyc::CallReal(self, "instance_number", {double(kObjRewardChest)}));
+    for (int i = 0; i < awake; ++i) {
+        add(static_cast<int>(yyc::CallReal(self, "instance_find", {double(kObjRewardChest), double(i)})));
+    }
+    const yyc::RValue* list = yyc::GlobalVar(kSlotDeactivated);
+    if (list != nullptr && yyc::IsNumber(*list)) {
+        const double deactivated = yyc::ToReal(*list);
+        const int asleep = static_cast<int>(yyc::CallReal(self, "ds_list_size", {deactivated}));
+        for (int i = 0; i < asleep; ++i) {
+            const int id = static_cast<int>(yyc::CallReal(self, "ds_list_find_value", {deactivated, double(i)}));
+            add(id);
+        }
+    }
+    return ids;
+}
+
+// A reward chest the world's save kept at the room centre (from before the chests were made inside the museum, or
+// a world saved half-way): the bundles make the chests again for this copy of the museum.
+void DropStaleRewardChests(yyc::CInstance* self) {
+    for (const int id : RewardChests(self)) {
+        sync::WakeInstance(self, id);  // instance_destroy does nothing to a deactivated instance
+        yyc::CallReal(self, "instance_destroy", {double(id), 0});
+        Log("interiors: dropped a museum reward chest left in the world (%d)", id);
+    }
+}
+
 // The interior `plan` past the world's edge, and the player in it: the world room stays, so the world goes on.
 // The interior's layers and instances past the world's edge.
 void Build(yyc::CInstance* self, const Plan& plan) {
@@ -256,6 +308,10 @@ void Build(yyc::CInstance* self, const Plan& plan) {
     }
     RunCreationCode(coded);
     g_building = false;
+    if (plan.room == kRoomMuseum) {
+        DropStaleRewardChests(self);
+        progress::MuseumBuilt(self);  // the chests of the old copy went with it; the bundles make them again
+    }
 }
 
 // Its instances (without their destroy events: a chest would drop its loot) and layers go.
@@ -293,6 +349,26 @@ void Leave(yyc::CInstance* player, bool move = true) {
 bool InsideRect(double x, double y) {
     return g_inside != nullptr && x >= kOriginX && y >= kOriginY && x <= kOriginX + g_inside->width &&
            y <= kOriginY + g_inside->height;
+}
+
+// A bundle's reward chest the game made at the world room's centre: put it at the museum's centre (where it stands
+// in the game's own museum room) and keep it with the interior, so it goes with it (Teardown takes it down
+// quietly). The bundle makes a new one when the museum is built again, unless its reward was opened.
+void AdoptRewardChests(yyc::CInstance* self) {
+    if (g_inside == nullptr || g_inside->room != kRoomMuseum) return;
+    const double centerX = kOriginX + g_inside->width * 0.5;
+    const double centerY = kOriginY + g_inside->height * 0.5;
+    for (const int id : RewardChests(self)) {
+        yyc::CInstance* chest = yyc::FindInstance(id);
+        if (chest == nullptr) continue;
+        if (!InsideRect(yyc::GetBuiltinReal(chest, yyc::va::YYVar_x), yyc::GetBuiltinReal(chest, yyc::va::YYVar_y))) {
+            sync::WakeInstance(self, id);  // off-screen: deactivated, and not to be set without waking on its lists
+            yyc::SetBuiltinReal(chest, yyc::va::YYVar_x, centerX);
+            yyc::SetBuiltinReal(chest, yyc::va::YYVar_y, centerY);
+            Log("interiors: museum reward chest %d moved into the museum at (%.0f, %.0f)", id, centerX, centerY);
+        }
+        if (std::find(g_built.begin(), g_built.end(), id) == g_built.end()) g_built.push_back(id);
+    }
 }
 
 // Inside, nothing is water (past the world's edge everything is).
@@ -364,6 +440,10 @@ void AfterWorldEndStep(yyc::CInstance* self) {
             yyc::Free(global);
             *global = yyc::Real(value);
         }
+    }
+    if (g_inside->room == kRoomMuseum) {
+        static unsigned rewardSteps = 0;
+        if (++rewardSteps % 10 == 0) AdoptRewardChests(player);  // the chests a bundle just made, now and then
     }
 }
 
